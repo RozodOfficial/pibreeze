@@ -10,6 +10,7 @@ from pibreeze import (
     BrowserStore,
     MAX_HISTORY,
     browser_storage_paths,
+    create_website_data_manager,
     normalize_address,
 )
 
@@ -78,6 +79,27 @@ class BrowserStorageTests(unittest.TestCase):
                     Path("/tmp/pibreeze-cache/pibreeze/web-cache"),
                 ),
             )
+
+    def test_website_data_manager_uses_supported_gobject_constructor(self):
+        class WebsiteDataManager:
+            def __init__(self, **properties):
+                self.properties = properties
+
+        class WebKit:
+            pass
+
+        WebKit.WebsiteDataManager = WebsiteDataManager
+        manager = create_website_data_manager(
+            WebKit, Path("/data/pibreeze"), Path("/cache/pibreeze")
+        )
+
+        self.assertEqual(
+            manager.properties,
+            {
+                "base_data_directory": "/data/pibreeze",
+                "base_cache_directory": "/cache/pibreeze",
+            },
+        )
 
 
 class InstallerTests(unittest.TestCase):

@@ -40,6 +40,13 @@ def browser_storage_paths() -> tuple[Path, Path]:
     )
 
 
+def create_website_data_manager(webkit, data_dir: Path, cache_dir: Path):
+    return webkit.WebsiteDataManager(
+        base_data_directory=str(data_dir),
+        base_cache_directory=str(cache_dir),
+    )
+
+
 class BrowserStore:
     """Small SQLite store for bookmarks and a bounded browsing history."""
 
@@ -139,9 +146,8 @@ def main() -> int:
             for directory in (data_dir, cache_dir):
                 directory.mkdir(parents=True, exist_ok=True, mode=0o700)
                 os.chmod(directory, 0o700)
-            self.website_data_manager = WebKit2.WebsiteDataManager.new(
-                base_data_directory=str(data_dir),
-                base_cache_directory=str(cache_dir),
+            self.website_data_manager = create_website_data_manager(
+                WebKit2, data_dir, cache_dir
             )
             self.context = WebKit2.WebContext.new_with_website_data_manager(
                 self.website_data_manager

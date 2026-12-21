@@ -31,14 +31,25 @@ def normalize_address(value: str) -> str:
     return value
 
 
+def browser_storage_paths() -> tuple[Path, Path]:
+    data_root = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
+    cache_root = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+    return (
+        data_root / "pibreeze" / "web-data",
+        cache_root / "pibreeze" / "web-cache",
+    )
+
+
 class BrowserStore:
     """Small SQLite store for bookmarks and a bounded browsing history."""
 
     def __init__(self, path: Path | None = None) -> None:
         base = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
         self.path = path or base / "pibreeze" / "browser.db"
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(self.path.parent, 0o700)
         self.db = sqlite3.connect(self.path)
+        os.chmod(self.path, 0o600)
         self.db.execute(
             "CREATE TABLE IF NOT EXISTS bookmarks "
             "(url TEXT PRIMARY KEY, title TEXT NOT NULL)"
@@ -124,7 +135,17 @@ def main() -> int:
             )
             self.store = BrowserStore()
             self.window = None
-            self.context = WebKit2.WebContext.get_default()
+            data_dir, cache_dir = browser_storage_paths()
+            for directory in (data_dir, cache_dir):
+                directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+                os.chmod(directory, 0o700)
+            self.website_data_manager = WebKit2.WebsiteDataManager.new(
+                base_data_directory=str(data_dir),
+                base_cache_directory=str(cache_dir),
+            )
+            self.context = WebKit2.WebContext.new_with_website_data_manager(
+                self.website_data_manager
+            )
             self.context.set_cache_model(WebKit2.CacheModel.DOCUMENT_VIEWER)
             self.context.connect("download-started", self.on_download_started)
             self.downloads: list[tuple[str, str]] = []
@@ -598,6 +619,16 @@ def main() -> int:
         def on_key_press(self, _widget, event):
             control = event.state & Gtk.accelerator_get_default_mod_mask()
             key = event.keyval
+            if control & Gdk.ModifierType.CONTROL_MASK:
+                if key in (Gdk.KEY_plus, Gdk.KEY_equal, Gdk.KEY_KP_Add):
+                    self.change_zoom(0.1)
+                    return True
+                if key in (Gdk.KEY_minus, Gdk.KEY_KP_Subtract):
+                    self.change_zoom(-0.1)
+                    return True
+                if key in (Gdk.KEY_0, Gdk.KEY_KP_0):
+                    self.set_zoom(1.0)
+                    return True
             if control == Gdk.ModifierType.CONTROL_MASK:
                 actions = {
                     Gdk.KEY_l: self.focus_address,

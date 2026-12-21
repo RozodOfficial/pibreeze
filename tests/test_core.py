@@ -1,8 +1,17 @@
+import os
+import stat
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from pibreeze import BrowserStore, MAX_HISTORY, normalize_address
+from pibreeze import (
+    BrowserStore,
+    MAX_HISTORY,
+    browser_storage_paths,
+    normalize_address,
+)
 
 
 class AddressTests(unittest.TestCase):
@@ -47,6 +56,65 @@ class BrowserStoreTests(unittest.TestCase):
         visits = self.store.recent_history(MAX_HISTORY + 5)
         self.assertEqual(len(visits), MAX_HISTORY)
         self.assertEqual(visits[0], (f"https://example.com/{MAX_HISTORY}", str(MAX_HISTORY)))
+
+    def test_browser_data_files_are_private_to_the_current_user(self):
+        self.assertEqual(stat.S_IMODE(self.store.path.parent.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(self.store.path.stat().st_mode), 0o600)
+
+
+class BrowserStorageTests(unittest.TestCase):
+    def test_persistent_web_data_uses_xdg_directories(self):
+        with patch.dict(
+            "os.environ",
+            {
+                "XDG_DATA_HOME": "/tmp/pibreeze-data",
+                "XDG_CACHE_HOME": "/tmp/pibreeze-cache",
+            },
+        ):
+            self.assertEqual(
+                browser_storage_paths(),
+                (
+                    Path("/tmp/pibreeze-data/pibreeze/web-data"),
+                    Path("/tmp/pibreeze-cache/pibreeze/web-cache"),
+                ),
+            )
+
+
+class InstallerTests(unittest.TestCase):
+    def test_installer_copies_browser_and_creates_menu_launcher(self):
+        project_dir = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as temporary:
+            temp_dir = Path(temporary)
+            stub_dir = temp_dir / "bin"
+            stub_dir.mkdir()
+            for command, contents in {
+                "apt-get": "#!/bin/sh\nexit 0\n",
+                "apt-cache": "#!/bin/sh\nexit 0\n",
+                "sudo": '#!/bin/sh\nexec "$@"\n',
+                "update-desktop-database": "#!/bin/sh\nexit 0\n",
+            }.items():
+                stub = stub_dir / command
+                stub.write_text(contents)
+                stub.chmod(0o755)
+
+            data_home = temp_dir / "data"
+            env = os.environ.copy()
+            env["HOME"] = str(temp_dir / "home")
+            env["XDG_DATA_HOME"] = str(data_home)
+            env["PATH"] = os.pathsep.join((str(stub_dir), env["PATH"]))
+            result = subprocess.run(
+                ["bash", str(project_dir / "install.sh")],
+                check=True,
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+
+            app_dir = data_home / "pibreeze"
+            launcher = data_home / "applications" / "pibreeze.desktop"
+            self.assertTrue((app_dir / "pibreeze.py").is_file())
+            self.assertIn(f'Exec=python3 "{app_dir}/pibreeze.py"', launcher.read_text())
+            self.assertIn("PiBreeze installed", result.stdout)
 
 
 if __name__ == "__main__":

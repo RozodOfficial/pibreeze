@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=PiBreeze
+Comment=Lightweight web browser for Raspberry Pi
+Exec=python3 @APP_DIR@/pibreeze.py
+Icon=web-browser
+Terminal=false
+Type=Application
+Categories=Network;WebBrowser;

@@ -3,10 +3,18 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
+import hashlib
+import json
 import os
 import re
 import sqlite3
 import sys
+import tempfile
+import threading
+import urllib.error
+import urllib.request
 from pathlib import Path
 from urllib.parse import quote_plus, urlparse
 
@@ -14,6 +22,9 @@ APP_NAME = "PiBreeze"
 HOME_URL = "https://duckduckgo.com"
 SEARCH_URL = "https://duckduckgo.com/?q={}"
 MAX_HISTORY = 500
+UPDATE_CONTENTS_URL = (
+    "https://api.github.com/repos/RozodOfficial/pibreeze/contents/pibreeze.py?ref=main"
+)
 
 
 def normalize_address(value: str) -> str:
@@ -45,6 +56,51 @@ def create_website_data_manager(webkit, data_dir: Path, cache_dir: Path):
         base_data_directory=str(data_dir),
         base_cache_directory=str(cache_dir),
     )
+
+
+def decode_update_response(response: dict) -> tuple[str, bytes]:
+    if response.get("type") != "file" or response.get("encoding") != "base64":
+        raise ValueError("GitHub did not return the PiBreeze source file.")
+    source = base64.b64decode(response["content"], validate=True)
+    blob = b"blob " + str(len(source)).encode("ascii") + b"\0" + source
+    source_sha = hashlib.sha1(blob).hexdigest()
+    if source_sha != response.get("sha"):
+        raise ValueError("The downloaded update failed its integrity check.")
+    compile(source.decode("utf-8"), "pibreeze.py", "exec")
+    return source_sha, source
+
+
+def fetch_latest_app_source() -> tuple[str, bytes]:
+    request = urllib.request.Request(
+        UPDATE_CONTENTS_URL,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "Cache-Control": "no-cache",
+            "User-Agent": "PiBreeze",
+        },
+    )
+    with urllib.request.urlopen(request, timeout=15) as response:
+        payload = json.load(response)
+    return decode_update_response(payload)
+
+
+def install_app_source(destination: Path, source: bytes) -> None:
+    compile(source.decode("utf-8"), str(destination), "exec")
+    mode = destination.stat().st_mode & 0o777 if destination.exists() else 0o755
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=destination.parent, prefix=".pibreeze-update-", delete=False
+        ) as temporary:
+            temporary_path = Path(temporary.name)
+            temporary.write(source)
+            temporary.flush()
+            os.fsync(temporary.fileno())
+        os.chmod(temporary_path, mode)
+        os.replace(temporary_path, destination)
+    finally:
+        if temporary_path and temporary_path.exists():
+            temporary_path.unlink()
 
 
 class BrowserStore:
@@ -294,11 +350,94 @@ def main() -> int:
                 ("Zoom out", lambda: self.change_zoom(-0.1)),
                 ("Reset zoom", lambda: self.set_zoom(1.0)),
                 ("Clear history", self.clear_history),
+                ("Check for updates", self.check_for_updates),
                 ("New private tab", lambda: self.new_tab(HOME_URL, private=True)),
                 ("About PiBreeze", self.show_about),
             ):
                 self.menu_item(box, label, action)
             return popover
+
+        def check_for_updates(self) -> None:
+            self.status.set_text("Checking for updates…")
+
+            def worker() -> None:
+                try:
+                    remote_sha, source = fetch_latest_app_source()
+                    current = Path(__file__).read_bytes()
+                    current_blob = (
+                        b"blob "
+                        + str(len(current)).encode("ascii")
+                        + b"\0"
+                        + current
+                    )
+                    current_sha = hashlib.sha1(current_blob).hexdigest()
+                    result = (remote_sha, source, current_sha == remote_sha, None)
+                except (
+                    OSError,
+                    urllib.error.URLError,
+                    ValueError,
+                    KeyError,
+                    binascii.Error,
+                    json.JSONDecodeError,
+                    UnicodeDecodeError,
+                    SyntaxError,
+                ) as error:
+                    result = (None, None, False, str(error))
+                GLib.idle_add(self.finish_update_check, *result)
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def finish_update_check(self, _sha, source, up_to_date, error) -> bool:
+            if error:
+                message = (
+                    "Unable to check for updates. The repository may be private "
+                    "or unavailable to this device.\n\n"
+                    f"Details: {error}"
+                )
+                self.show_update_message("Update check failed", message)
+            elif up_to_date:
+                self.show_update_message(
+                    "PiBreeze is up to date", "You already have the latest version."
+                )
+            else:
+                dialog = Gtk.MessageDialog(
+                    transient_for=self.window,
+                    modal=True,
+                    message_type=Gtk.MessageType.QUESTION,
+                    buttons=Gtk.ButtonsType.YES_NO,
+                    text="An update is available",
+                )
+                dialog.format_secondary_text(
+                    "Install the latest PiBreeze version now? Restart PiBreeze "
+                    "after updating to use it."
+                )
+                install = dialog.run() == Gtk.ResponseType.YES
+                dialog.destroy()
+                if install:
+                    try:
+                        install_app_source(Path(__file__).resolve(), source)
+                        self.show_update_message(
+                            "Update installed",
+                            "PiBreeze was updated. Close and reopen it to use the new version.",
+                        )
+                    except (OSError, UnicodeDecodeError, SyntaxError, ValueError) as exc:
+                        self.show_update_message(
+                            "Update failed", f"Could not install the update:\n{exc}"
+                        )
+            self.status.set_text("Ready")
+            return GLib.SOURCE_REMOVE
+
+        def show_update_message(self, title: str, message: str) -> None:
+            dialog = Gtk.MessageDialog(
+                transient_for=self.window,
+                modal=True,
+                message_type=Gtk.MessageType.INFO,
+                buttons=Gtk.ButtonsType.OK,
+                text=title,
+            )
+            dialog.format_secondary_text(message)
+            dialog.run()
+            dialog.destroy()
 
         def current_view(self):
             page = self.notebook.get_nth_page(self.notebook.get_current_page())

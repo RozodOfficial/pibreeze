@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import os
 import stat
 import subprocess
@@ -11,6 +13,8 @@ from pibreeze import (
     MAX_HISTORY,
     browser_storage_paths,
     create_website_data_manager,
+    decode_update_response,
+    install_app_source,
     normalize_address,
 )
 
@@ -100,6 +104,46 @@ class BrowserStorageTests(unittest.TestCase):
                 "base_cache_directory": "/cache/pibreeze",
             },
         )
+
+
+class UpdateTests(unittest.TestCase):
+    def test_validates_github_blob_before_accepting_update(self):
+        source = b"APP_VERSION = '0.2.0'\n"
+        blob = b"blob " + str(len(source)).encode("ascii") + b"\0" + source
+        response = {
+            "type": "file",
+            "encoding": "base64",
+            "content": base64.b64encode(source).decode("ascii"),
+            "sha": hashlib.sha1(blob).hexdigest(),
+        }
+
+        sha, decoded = decode_update_response(response)
+
+        self.assertEqual(decoded, source)
+        self.assertEqual(sha, response["sha"])
+
+    def test_rejects_update_with_invalid_git_blob_hash(self):
+        with self.assertRaisesRegex(ValueError, "integrity check"):
+            decode_update_response(
+                {
+                    "type": "file",
+                    "encoding": "base64",
+                    "content": base64.b64encode(b"safe = True\n").decode("ascii"),
+                    "sha": "0" * 40,
+                }
+            )
+
+    def test_update_replaces_source_atomically_and_keeps_file_mode(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            destination = Path(temporary) / "pibreeze.py"
+            destination.write_text("old = True\n")
+            destination.chmod(0o755)
+
+            install_app_source(destination, b"new = True\n")
+
+            self.assertEqual(destination.read_bytes(), b"new = True\n")
+            self.assertEqual(stat.S_IMODE(destination.stat().st_mode), 0o755)
+            self.assertEqual(list(Path(temporary).iterdir()), [destination])
 
 
 class InstallerTests(unittest.TestCase):

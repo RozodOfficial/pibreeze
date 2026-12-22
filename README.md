@@ -10,6 +10,7 @@ instead of bundling a second browser engine in a large application runtime.
 - Bookmarks and a bounded, local browsing history
 - Persistent website sign-in sessions in normal tabs; private tabs use an
   ephemeral WebKit session
+- A user-confirmed update check from **Browser menu → Check for updates**
 - Downloads to `~/Downloads`, in-page search, and per-tab zoom
 - Keyboard shortcuts: `Ctrl+L`, `Ctrl+T`, `Ctrl+W`, `Ctrl+R`, `Ctrl+D`,
   `Ctrl+H`, `Ctrl+J`, `Ctrl+F`, `Ctrl+plus/minus/0` for zoom, and
@@ -31,6 +32,11 @@ The installer installs the system dependencies, copies PiBreeze to
 `~/.local/share/applications/pibreeze.desktop`. It will then appear in your
 Applications menu. To start it from a terminal, run
 `python3 ~/.local/share/pibreeze/pibreeze.py`.
+
+The in-app update checker downloads only from the project's GitHub repository
+over HTTPS, verifies the Git object hash and Python syntax, then asks before
+replacing the installed app. The repository must be publicly accessible to the
+device for update checks to work.
 
 ## Data and memory
 

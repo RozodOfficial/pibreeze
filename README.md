@@ -6,15 +6,23 @@ instead of bundling a second browser engine in a large application runtime.
 
 ## Features
 
-- Tabs, address/search bar, back, forward, reload, and home/search page
+- Tabs, address/search bar, back, forward, reload, and a built-in search homepage
 - Bookmarks and a bounded, local browsing history
+- Background tabs pause after three minutes to reduce memory use; click a
+  paused tab to reload it, or disable automatic pausing in the menu
+- Reopen the last 10 normal tabs with **Ctrl+Shift+T**; private tabs are never
+  added to this list
+- Optional image loading switch for slower connections and reduced data use
+- Offline ad and tracker blocking, enabled by default and configurable in the browser menu
 - Persistent website sign-in sessions in normal tabs; private tabs use an
   ephemeral WebKit session
-- A user-confirmed update check from **Browser menu → Check for updates**
+- An automatic update check at startup, with confirmation before installing;
+  manual checks are also available from **Browser menu → Check for updates**
 - Downloads to `~/Downloads`, in-page search, and per-tab zoom
 - Keyboard shortcuts: `Ctrl+L`, `Ctrl+T`, `Ctrl+W`, `Ctrl+R`, `Ctrl+D`,
   `Ctrl+H`, `Ctrl+J`, `Ctrl+F`, `Ctrl+plus/minus/0` for zoom, and
-  `Ctrl+Shift+P`
+  `Ctrl+Shift+P` for a private tab, `Ctrl+Shift+T` to reopen a closed tab,
+  and `Ctrl+Tab` / `Ctrl+Shift+Tab` to cycle tabs
 - System WebKitGTK rendering and a small Python/GTK application shell
 
 ## Install on Raspberry Pi OS
@@ -35,8 +43,20 @@ Applications menu. To start it from a terminal, run
 
 The in-app update checker downloads only from the project's GitHub repository
 over HTTPS, verifies the Git object hash and Python syntax, then asks before
-replacing the installed app. The repository must be publicly accessible to the
-device for update checks to work.
+replacing the installed app. The first check starts shortly after the browser
+opens. The repository must be publicly accessible to the device for update
+checks to work.
+
+The home page uses a bundled PiBreeze SVG logo. You can replace
+`~/.local/share/pibreeze/assets/pibreeze-logo.svg` with your own SVG; toolbar
+icons can be replaced in `~/.local/share/pibreeze/assets/icons/`. If an image
+is missing, PiBreeze uses a text logo or the system's standard icons instead.
+These files can be edited or replaced later without changing the Python code.
+
+The built-in blocker cancels requests to a small list of known advertising and
+tracking hosts. Toggle it from **Browser menu → Block ads and trackers**. It
+works offline and does not use downloaded filter lists, so it is intentionally
+lighter-weight and less comprehensive than a full extension-based blocker.
 
 ## Data and memory
 
@@ -47,6 +67,17 @@ does not save passwords. PiBreeze restricts its local browser data directories
 to the current user. Use **Browser menu → Clear history** to clear history.
 Private tabs use an ephemeral WebKit context; their cookies and browsing data
 are not persisted. Downloads are saved under `~/Downloads`.
+
+Background tabs are paused after three minutes by releasing their WebKit view.
+Select a paused tab to reload its current page, zoom, and approximate scroll
+position. This frees page-rendering memory but does not preserve unsent form
+contents or the tab's back/forward stack. **Browser menu → Pause other tabs
+now** pauses them immediately; uncheck **Pause background tabs** to disable
+automatic pausing.
+
+Use **Browser menu → Load images** to control images on future page loads. The
+setting is enabled by default; changing it does not force a reload of the page
+you are currently viewing.
 
 The browser shell itself is small, but web pages still consume memory and
 WebKitGTK starts web-content processes as required. A Raspberry Pi with 1 GB

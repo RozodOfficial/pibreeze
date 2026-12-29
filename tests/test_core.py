@@ -9,19 +9,28 @@ from pathlib import Path
 from unittest.mock import patch
 
 from pibreeze import (
+    BACKGROUND_TAB_PAUSE_SECONDS,
     BrowserStore,
+    HOME_URL,
+    MAX_RECENT_CLOSED_TABS,
     MAX_HISTORY,
+    background_tab_should_pause,
     browser_storage_paths,
     create_website_data_manager,
     decode_update_response,
+    homepage_html,
     install_app_source,
+    next_tab_index,
     normalize_address,
+    remember_closed_tab,
+    should_block_request,
 )
 
 
 class AddressTests(unittest.TestCase):
     def test_searches_plain_words_and_empty_input(self):
-        self.assertEqual(normalize_address(""), "https://duckduckgo.com")
+        self.assertEqual(normalize_address(""), HOME_URL)
+        self.assertEqual(normalize_address("pibreeze://home"), HOME_URL)
         self.assertEqual(
             normalize_address("raspberry pi browser"),
             "https://duckduckgo.com/?q=raspberry+pi+browser",
@@ -66,6 +75,11 @@ class BrowserStoreTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(self.store.path.parent.stat().st_mode), 0o700)
         self.assertEqual(stat.S_IMODE(self.store.path.stat().st_mode), 0o600)
 
+    def test_settings_are_persisted(self):
+        self.assertEqual(self.store.get_setting("block_ads", "1"), "1")
+        self.store.set_setting("block_ads", "0")
+        self.assertEqual(self.store.get_setting("block_ads", "1"), "0")
+
 
 class BrowserStorageTests(unittest.TestCase):
     def test_persistent_web_data_uses_xdg_directories(self):
@@ -104,6 +118,71 @@ class BrowserStorageTests(unittest.TestCase):
                 "base_cache_directory": "/cache/pibreeze",
             },
         )
+
+
+class HomepageTests(unittest.TestCase):
+    def test_homepage_falls_back_to_text_without_logo(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            page = homepage_html(Path(temporary) / "missing.svg", [])
+
+        self.assertIn('class="logo-fallback"', page)
+        self.assertIn("Search the web", page)
+
+    def test_homepage_embeds_logo_and_escapes_bookmark_content(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            logo = Path(temporary) / "logo.svg"
+            logo.write_text("<svg></svg>")
+            page = homepage_html(
+                logo, [("https://example.com/?a=1&b=2", "<Example>")]
+            )
+
+        self.assertIn("data:image/svg+xml;base64,", page)
+        self.assertIn("&lt;Example&gt;", page)
+        self.assertIn("a=1&amp;b=2", page)
+
+
+class AdBlockTests(unittest.TestCase):
+    def test_blocks_known_hosts_and_subdomains_only(self):
+        self.assertTrue(should_block_request("https://google-analytics.com/pixel"))
+        self.assertTrue(should_block_request("https://stats.hotjar.com/"))
+        self.assertFalse(should_block_request("https://notgoogle-analytics.com/"))
+        self.assertFalse(should_block_request("https://example.com/"))
+        self.assertFalse(
+            should_block_request("https://google-analytics.com/", enabled=False)
+        )
+
+
+class BackgroundTabTests(unittest.TestCase):
+    def test_pauses_only_after_delay_and_when_enabled(self):
+        now = 1000
+        self.assertFalse(background_tab_should_pause(None, now))
+        self.assertFalse(
+            background_tab_should_pause(now, now + BACKGROUND_TAB_PAUSE_SECONDS - 1)
+        )
+        self.assertTrue(
+            background_tab_should_pause(now, now + BACKGROUND_TAB_PAUSE_SECONDS)
+        )
+        self.assertFalse(
+            background_tab_should_pause(
+                now, now + BACKGROUND_TAB_PAUSE_SECONDS, enabled=False
+            )
+        )
+
+
+class ClosedTabTests(unittest.TestCase):
+    def test_closed_tabs_are_kept_in_restore_order_with_a_small_cap(self):
+        history = []
+        for index in range(MAX_RECENT_CLOSED_TABS + 2):
+            remember_closed_tab(history, f"https://example.com/{index}", str(index))
+
+        self.assertEqual(len(history), MAX_RECENT_CLOSED_TABS)
+        self.assertEqual(history[-1], ("https://example.com/11", "11"))
+        self.assertEqual(history[0], ("https://example.com/2", "2"))
+
+    def test_keyboard_tab_cycling_wraps_in_both_directions(self):
+        self.assertEqual(next_tab_index(2, 3), 0)
+        self.assertEqual(next_tab_index(0, 3, -1), 2)
+        self.assertEqual(next_tab_index(0, 0), -1)
 
 
 class UpdateTests(unittest.TestCase):
@@ -179,6 +258,16 @@ class InstallerTests(unittest.TestCase):
             app_dir = data_home / "pibreeze"
             launcher = data_home / "applications" / "pibreeze.desktop"
             self.assertTrue((app_dir / "pibreeze.py").is_file())
+            self.assertTrue((app_dir / "assets" / "pibreeze-logo.svg").is_file())
+            self.assertTrue((app_dir / "assets" / "icons" / "back.svg").is_file())
+            subprocess.run(
+                ["bash", str(project_dir / "install.sh")],
+                check=True,
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            self.assertFalse((app_dir / "assets" / "assets").exists())
             self.assertIn(f'Exec=python3 "{app_dir}/pibreeze.py"', launcher.read_text())
             self.assertIn("PiBreeze installed", result.stdout)
 

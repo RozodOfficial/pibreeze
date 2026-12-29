@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import html
 import hashlib
 import json
 import os
@@ -13,15 +14,51 @@ import sqlite3
 import sys
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 from urllib.parse import quote_plus, urlparse
 
 APP_NAME = "PiBreeze"
-HOME_URL = "https://duckduckgo.com"
+HOME_URL = "pibreeze://home/"
 SEARCH_URL = "https://duckduckgo.com/?q={}"
 MAX_HISTORY = 500
+BACKGROUND_TAB_PAUSE_SECONDS = 180
+MAX_RECENT_CLOSED_TABS = 10
+AD_BLOCKED_HOSTS = frozenset(
+    {
+        "adnxs.com",
+        "adservice.google.com",
+        "ads.google.com",
+        "ads.youtube.com",
+        "adsrvr.org",
+        "amazon-adsystem.com",
+        "analytics.google.com",
+        "app-measurement.com",
+        "connect.facebook.net",
+        "criteo.com",
+        "doubleclick.net",
+        "google-analytics.com",
+        "googleadservices.com",
+        "googlesyndication.com",
+        "googletagmanager.com",
+        "googletagservices.com",
+        "hotjar.com",
+        "hotjar.io",
+        "mixpanel.com",
+        "outbrain.com",
+        "pixel.facebook.com",
+        "quantserve.com",
+        "rubiconproject.com",
+        "scorecardresearch.com",
+        "segment.io",
+        "taboola.com",
+        "track.hubspot.com",
+        "tr.snapchat.com",
+        "zedo.com",
+    }
+)
 UPDATE_CONTENTS_URL = (
     "https://api.github.com/repos/RozodOfficial/pibreeze/contents/pibreeze.py?ref=main"
 )
@@ -32,6 +69,8 @@ def normalize_address(value: str) -> str:
     value = value.strip()
     if not value:
         return HOME_URL
+    if value in {HOME_URL, "pibreeze://home"}:
+        return HOME_URL
     if any(char.isspace() for char in value) or "." not in value:
         return SEARCH_URL.format(quote_plus(value))
     if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", value):
@@ -40,6 +79,92 @@ def normalize_address(value: str) -> str:
     if parsed.scheme not in {"http", "https", "file"}:
         return SEARCH_URL.format(quote_plus(value))
     return value
+
+
+def should_block_request(uri: str, enabled: bool = True) -> bool:
+    """Check a request host against the small built-in ad/tracker block list."""
+    if not enabled:
+        return False
+    try:
+        hostname = (urlparse(uri).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return False
+    return any(
+        hostname == blocked or hostname.endswith("." + blocked)
+        for blocked in AD_BLOCKED_HOSTS
+    )
+
+
+def background_tab_should_pause(
+    background_since: float | None, now: float, enabled: bool = True
+) -> bool:
+    return (
+        enabled
+        and background_since is not None
+        and now - background_since >= BACKGROUND_TAB_PAUSE_SECONDS
+    )
+
+
+def remember_closed_tab(
+    history: list[tuple[str, str]], uri: str, title: str
+) -> None:
+    history.append((uri, title))
+    del history[:-MAX_RECENT_CLOSED_TABS]
+
+
+def next_tab_index(current: int, count: int, direction: int = 1) -> int:
+    if count <= 0:
+        return -1
+    return (current + direction) % count
+
+
+def homepage_html(logo_path: Path, bookmarks: list[tuple[str, str]]) -> str:
+    logo = ""
+    if logo_path.is_file():
+        logo_data = base64.b64encode(logo_path.read_bytes()).decode("ascii")
+        logo = (
+            f'<img class="logo" src="data:image/svg+xml;base64,{logo_data}" '
+            'alt="PiBreeze logo">'
+        )
+    else:
+        logo = '<div class="logo-fallback" aria-hidden="true">PB</div>'
+    shortcut_links = "".join(
+        f'<a class="shortcut" href="{html.escape(url, quote=True)}">'
+        f'{html.escape(title or url)}</a>'
+        for url, title in bookmarks[:8]
+    )
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PiBreeze</title>
+<style>
+* {{ box-sizing: border-box; }}
+body {{ margin: 0; min-height: 100vh; display: grid; place-items: center;
+  background: #f4f7fc; color: #1b2434; font: 16px sans-serif; }}
+main {{ width: min(620px, 92vw); text-align: center; padding: 48px 20px; }}
+.logo {{ width: 100px; height: 100px; }}
+.logo-fallback {{ width: 100px; height: 100px; margin: auto; border-radius: 32px;
+  display: grid; place-items: center; background: #3456e8; color: white;
+  font-size: 34px; font-weight: 700; }}
+h1 {{ margin: 20px 0 8px; font-size: 36px; letter-spacing: -1px; }}
+p {{ color: #69758a; margin: 0 0 28px; }}
+form {{ display: flex; gap: 8px; }}
+input {{ flex: 1; min-width: 0; padding: 15px 18px; border: 1px solid #dce2ec;
+  border-radius: 14px; font-size: 16px; }}
+button {{ border: 0; border-radius: 14px; padding: 0 22px; color: white;
+  background: #3456e8; font-size: 16px; cursor: pointer; }}
+.shortcuts {{ display: flex; flex-wrap: wrap; justify-content: center; gap: 10px;
+  margin-top: 28px; }}
+.shortcut {{ color: #3456e8; background: white; border: 1px solid #e4e8f0;
+  border-radius: 20px; padding: 9px 14px; text-decoration: none; }}
+</style></head>
+<body><main>{logo}<h1>PiBreeze</h1>
+<p>A little breathing room on the web.</p>
+<form action="https://duckduckgo.com/" method="get">
+<input name="q" type="search" placeholder="Search the web" autofocus>
+<button type="submit">Search</button></form>
+<nav class="shortcuts" aria-label="Bookmarks">{shortcut_links}</nav>
+</main></body></html>"""
 
 
 def browser_storage_paths() -> tuple[Path, Path]:
@@ -122,6 +247,10 @@ class BrowserStore:
             "(id INTEGER PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL, "
             "visited_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)"
         )
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS settings "
+            "(key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+        )
         self.db.commit()
 
     def add_visit(self, url: str, title: str) -> None:
@@ -169,6 +298,20 @@ class BrowserStore:
         self.db.execute("DELETE FROM history")
         self.db.commit()
 
+    def get_setting(self, key: str, default: str = "") -> str:
+        row = self.db.execute(
+            "SELECT value FROM settings WHERE key = ?", (key,)
+        ).fetchone()
+        return row[0] if row else default
+
+    def set_setting(self, key: str, value: str) -> None:
+        self.db.execute(
+            "INSERT INTO settings (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
+        self.db.commit()
+
 
 def main() -> int:
     try:
@@ -212,12 +355,28 @@ def main() -> int:
             self.context.connect("download-started", self.on_download_started)
             self.downloads: list[tuple[str, str]] = []
             self.download_entries: dict[int, int] = {}
+            self.block_ads = self.store.get_setting("block_ads", "1") == "1"
+            self.pause_background_tabs_enabled = (
+                self.store.get_setting("pause_background_tabs", "1") == "1"
+            )
+            self.load_images = self.store.get_setting("load_images", "1") == "1"
+            self.closed_tabs: list[tuple[str, str]] = []
+            self.auto_update_scheduled = False
+            self.tab_pause_scheduled = False
 
         def do_activate(self) -> None:
             if self.window is None:
                 self.build_window()
             self.window.show_all()
             self.window.present()
+            if not self.auto_update_scheduled:
+                self.auto_update_scheduled = True
+                GLib.timeout_add_seconds(
+                    8, lambda: self.check_for_updates(automatic=True)
+                )
+            if not self.tab_pause_scheduled:
+                self.tab_pause_scheduled = True
+                GLib.timeout_add_seconds(30, self.pause_idle_tabs)
 
         def do_open(self, files, _hint) -> None:
             self.do_activate()
@@ -228,7 +387,11 @@ def main() -> int:
             self.window = Gtk.ApplicationWindow(application=self)
             self.window.set_title(APP_NAME)
             self.window.set_default_size(1120, 760)
-            self.window.set_icon_name("web-browser")
+            logo_path = Path(__file__).resolve().parent / "assets" / "pibreeze-logo.svg"
+            if logo_path.is_file():
+                self.window.set_icon_from_file(str(logo_path))
+            else:
+                self.window.set_icon_name("web-browser")
             self.window.connect("key-press-event", self.on_key_press)
 
             outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
@@ -239,15 +402,17 @@ def main() -> int:
             self.toolbar.set_border_width(10)
             outer.pack_start(self.toolbar, False, False, 0)
 
-            self.back_button = self.tool_button("go-previous-symbolic", "Back", self.go_back)
+            self.back_button = self.tool_button(
+                "go-previous-symbolic", "Back", self.go_back, "back.svg"
+            )
             self.forward_button = self.tool_button(
-                "go-next-symbolic", "Forward", self.go_forward
+                "go-next-symbolic", "Forward", self.go_forward, "forward.svg"
             )
             self.reload_button = self.tool_button(
-                "view-refresh-symbolic", "Reload", self.reload_page
+                "view-refresh-symbolic", "Reload", self.reload_page, "reload.svg"
             )
             self.home_button = self.tool_button(
-                "go-home-symbolic", "Home", self.go_home
+                "go-home-symbolic", "Home", self.go_home, "home.svg"
             )
             for button in (
                 self.back_button,
@@ -267,11 +432,16 @@ def main() -> int:
             self.toolbar.pack_start(self.address, True, True, 4)
 
             self.bookmark_button = self.tool_button(
-                "starred-symbolic", "Bookmark this page", self.toggle_bookmark
+                "starred-symbolic",
+                "Bookmark this page",
+                self.toggle_bookmark,
+                "bookmark.svg",
             )
             self.toolbar.pack_start(self.bookmark_button, False, False, 0)
             self.toolbar.pack_start(
-                self.tool_button("list-add-symbolic", "New tab", self.new_tab),
+                self.tool_button(
+                    "list-add-symbolic", "New tab", self.new_tab, "new-tab.svg"
+                ),
                 False,
                 False,
                 0,
@@ -279,7 +449,7 @@ def main() -> int:
 
             self.menu_button = Gtk.MenuButton()
             self.menu_button.set_image(
-                Gtk.Image.new_from_icon_name("open-menu-symbolic", Gtk.IconSize.BUTTON)
+                self.icon_image("menu.svg", "open-menu-symbolic")
             )
             self.menu_button.set_tooltip_text("Browser menu")
             self.menu_button.set_popover(self.make_menu())
@@ -322,19 +492,32 @@ def main() -> int:
                 Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
             )
 
-        def tool_button(self, icon: str, tooltip: str, callback) -> Gtk.Button:
+        def icon_image(self, asset: str, fallback: str) -> Gtk.Image:
+            path = Path(__file__).resolve().parent / "assets" / "icons" / asset
+            if path.is_file():
+                return Gtk.Image.new_from_file(str(path))
+            return Gtk.Image.new_from_icon_name(fallback, Gtk.IconSize.BUTTON)
+
+        def tool_button(
+            self, icon: str, tooltip: str, callback, asset: str | None = None
+        ) -> Gtk.Button:
             button = Gtk.Button()
             button.set_relief(Gtk.ReliefStyle.NONE)
-            button.set_image(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.BUTTON))
+            button.set_image(
+                self.icon_image(asset, icon)
+                if asset
+                else Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.BUTTON)
+            )
             button.set_tooltip_text(tooltip)
             button.connect("clicked", lambda _button: callback())
             return button
 
-        def menu_item(self, box: Gtk.Box, label: str, callback) -> None:
+        def menu_item(self, box: Gtk.Box, label: str, callback) -> Gtk.ModelButton:
             button = Gtk.ModelButton()
-            button.set_text(label)
+            button.set_property("text", label)
             button.connect("clicked", lambda *_args: callback())
             box.pack_start(button, False, False, 0)
+            return button
 
         def make_menu(self) -> Gtk.Popover:
             popover = Gtk.Popover()
@@ -355,10 +538,28 @@ def main() -> int:
                 ("About PiBreeze", self.show_about),
             ):
                 self.menu_item(box, label, action)
+            self.reopen_tab_item = self.menu_item(
+                box, "Reopen closed tab", self.reopen_closed_tab
+            )
+            self.reopen_tab_item.set_sensitive(bool(self.closed_tabs))
+            ad_block_item = Gtk.CheckMenuItem(label="Block ads and trackers")
+            ad_block_item.set_active(self.block_ads)
+            ad_block_item.connect("toggled", self.on_ad_block_toggled)
+            box.pack_start(ad_block_item, False, False, 0)
+            pause_tabs_item = Gtk.CheckMenuItem(label="Pause background tabs")
+            pause_tabs_item.set_active(self.pause_background_tabs_enabled)
+            pause_tabs_item.connect("toggled", self.on_pause_tabs_toggled)
+            box.pack_start(pause_tabs_item, False, False, 0)
+            self.menu_item(box, "Pause other tabs now", self.pause_other_tabs)
+            images_item = Gtk.CheckMenuItem(label="Load images")
+            images_item.set_active(self.load_images)
+            images_item.connect("toggled", self.on_load_images_toggled)
+            box.pack_start(images_item, False, False, 0)
             return popover
 
-        def check_for_updates(self) -> None:
-            self.status.set_text("Checking for updates…")
+        def check_for_updates(self, automatic: bool = False) -> bool:
+            if not automatic:
+                self.status.set_text("Checking for updates…")
 
             def worker() -> None:
                 try:
@@ -383,12 +584,18 @@ def main() -> int:
                     SyntaxError,
                 ) as error:
                     result = (None, None, False, str(error))
-                GLib.idle_add(self.finish_update_check, *result)
+                GLib.idle_add(self.finish_update_check, *result, not automatic)
 
             threading.Thread(target=worker, daemon=True).start()
+            return False
 
-        def finish_update_check(self, _sha, source, up_to_date, error) -> bool:
+        def finish_update_check(
+            self, _sha, source, up_to_date, error, show_result: bool = True
+        ) -> bool:
             if error:
+                if not show_result:
+                    self.status.set_text("Automatic update check failed")
+                    return False
                 message = (
                     "Unable to check for updates. The repository may be private "
                     "or unavailable to this device.\n\n"
@@ -396,9 +603,12 @@ def main() -> int:
                 )
                 self.show_update_message("Update check failed", message)
             elif up_to_date:
-                self.show_update_message(
-                    "PiBreeze is up to date", "You already have the latest version."
-                )
+                if show_result:
+                    self.show_update_message(
+                        "PiBreeze is up to date", "You already have the latest version."
+                    )
+                else:
+                    self.status.set_text("PiBreeze is up to date")
             else:
                 dialog = Gtk.MessageDialog(
                     transient_for=self.window,
@@ -443,6 +653,24 @@ def main() -> int:
             page = self.notebook.get_nth_page(self.notebook.get_current_page())
             return getattr(page, "webview", None)
 
+        def create_web_view(self, page):
+            view = WebKit2.WebView.new_with_context(page.web_context)
+            settings = view.get_settings()
+            settings.set_enable_developer_extras(False)
+            settings.set_property("enable-page-cache", False)
+            settings.set_property("auto-load-images", self.load_images)
+            view.connect("notify::title", self.on_title_changed)
+            view.connect("notify::uri", self.on_uri_changed)
+            view.connect("load-changed", self.on_load_changed)
+            view.connect("load-failed", self.on_load_failed)
+            view.connect("create", self.on_create_view)
+            view.connect("web-process-terminated", self.on_process_terminated)
+            view.connect("mouse-target-changed", self.on_mouse_target_changed)
+            view.connect("resource-load-started", self.on_resource_load_started)
+            page.webview = view
+            page.scroller.add(view)
+            return view
+
         def new_tab(self, uri: str = HOME_URL, private: bool = False) -> None:
             context = (
                 WebKit2.WebContext.new_ephemeral()
@@ -451,27 +679,24 @@ def main() -> int:
             )
             if private:
                 context.set_cache_model(WebKit2.CacheModel.DOCUMENT_VIEWER)
-            view = WebKit2.WebView.new_with_context(context)
-            settings = view.get_settings()
-            settings.set_enable_developer_extras(False)
-            # Avoid retaining back/forward page snapshots in memory.
-            settings.set_property("enable-page-cache", False)
-            view.connect("notify::title", self.on_title_changed)
-            view.connect("notify::uri", self.on_uri_changed)
-            view.connect("load-changed", self.on_load_changed)
-            view.connect("load-failed", self.on_load_failed)
-            view.connect("create", self.on_create_view)
-            view.connect("web-process-terminated", self.on_process_terminated)
-            view.connect("mouse-target-changed", self.on_mouse_target_changed)
 
             page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-            page.webview = view
+            page.webview = None
+            page.web_context = context
             page.private = private
             page.findbar = None
+            page.background_since = None
+            page.saved_uri = normalize_address(uri)
+            page.saved_title = "Private tab" if private else "New tab"
+            page.saved_zoom = 1.0
+            page.saved_scroll = (0.0, 0.0)
+            page.restore_scroll = False
+            page.paused_label = None
+            page.is_home = uri == HOME_URL
             page.scroller = Gtk.ScrolledWindow()
             page.scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-            page.scroller.add(view)
             page.pack_start(page.scroller, True, True, 0)
+            view = self.create_web_view(page)
 
             tab = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
             title = Gtk.Label(label="Private tab" if private else "New tab")
@@ -479,9 +704,7 @@ def main() -> int:
             title.set_max_width_chars(20)
             close = Gtk.Button()
             close.set_relief(Gtk.ReliefStyle.NONE)
-            close.set_image(
-                Gtk.Image.new_from_icon_name("window-close-symbolic", Gtk.IconSize.MENU)
-            )
+            close.set_image(self.icon_image("close.svg", "window-close-symbolic"))
             close.connect("clicked", lambda _button: self.close_page(page))
             tab.pack_start(title, True, True, 0)
             tab.pack_start(close, False, False, 0)
@@ -491,34 +714,183 @@ def main() -> int:
             self.notebook.set_tab_reorderable(page, True)
             self.notebook.set_current_page(index)
             page.show_all()
-            view.load_uri(normalize_address(uri))
+            if page.is_home:
+                view.load_html(
+                    homepage_html(
+                        Path(__file__).resolve().parent
+                        / "assets"
+                        / "pibreeze-logo.svg",
+                        self.store.bookmarks(),
+                    ),
+                    HOME_URL,
+                )
+            else:
+                view.load_uri(page.saved_uri)
             self.address.grab_focus()
 
         def close_page(self, page) -> None:
             index = self.notebook.page_num(page)
             if index >= 0:
+                if not page.private:
+                    view = page.webview
+                    uri = (view.get_uri() if view else None) or page.saved_uri
+                    title = (view.get_title() if view else None) or page.saved_title
+                    remember_closed_tab(self.closed_tabs, uri, title)
+                    self.reopen_tab_item.set_sensitive(True)
                 self.notebook.remove_page(index)
             if self.notebook.get_n_pages() == 0:
                 self.new_tab()
+
+        def reopen_closed_tab(self) -> None:
+            if not self.closed_tabs:
+                return
+            uri, _title = self.closed_tabs.pop()
+            self.reopen_tab_item.set_sensitive(bool(self.closed_tabs))
+            self.new_tab(uri)
 
         def on_page_removed(self, _notebook, _child, _page_num) -> None:
             GLib.idle_add(self.refresh_navigation)
 
         def on_switch_page(self, _notebook, page, _page_num) -> None:
-            if page.webview.get_uri():
+            now = time.monotonic()
+            for index in range(self.notebook.get_n_pages()):
+                tab_page = self.notebook.get_nth_page(index)
+                if tab_page == page:
+                    tab_page.background_since = None
+                elif tab_page.background_since is None:
+                    tab_page.background_since = now
+            self.restore_page(page)
+            if getattr(page, "is_home", False):
+                self.address.set_text("")
+            elif page.webview and page.webview.get_uri():
                 self.address.set_text(page.webview.get_uri())
             self.refresh_navigation()
+
+        def restore_page(self, page) -> None:
+            if page.webview:
+                return
+            if page.paused_label:
+                page.scroller.remove(page.paused_label)
+                page.paused_label.destroy()
+                page.paused_label = None
+            view = self.create_web_view(page)
+            view.set_zoom_level(page.saved_zoom)
+            page.restore_scroll = True
+            page.show_all()
+            if page.is_home:
+                view.load_html(
+                    homepage_html(
+                        Path(__file__).resolve().parent
+                        / "assets"
+                        / "pibreeze-logo.svg",
+                        self.store.bookmarks(),
+                    ),
+                    HOME_URL,
+                )
+            else:
+                view.load_uri(page.saved_uri)
+
+        def pause_page(self, page) -> bool:
+            view = page.webview
+            if not view:
+                return False
+            page.saved_uri = view.get_uri() or page.saved_uri
+            page.saved_title = view.get_title() or page.saved_title
+            page.saved_zoom = view.get_zoom_level()
+            page.saved_scroll = (
+                page.scroller.get_hadjustment().get_value(),
+                page.scroller.get_vadjustment().get_value(),
+            )
+            page.is_home = page.saved_uri == HOME_URL
+            if page.findbar:
+                page.remove(page.findbar)
+                page.findbar = None
+            page.scroller.remove(view)
+            page.webview = None
+            view.destroy()
+            label = Gtk.Label(
+                label="Tab paused to save memory. Select this tab to restore it."
+            )
+            label.set_line_wrap(True)
+            label.set_justify(Gtk.Justification.CENTER)
+            page.scroller.add(label)
+            page.paused_label = label
+            label.show()
+            page.tab_title.set_text(
+                ("Private · " if page.private else "")
+                + page.saved_title
+                + " · Paused"
+            )
+            return True
+
+        def pause_idle_tabs(self) -> bool:
+            now = time.monotonic()
+            for index in range(self.notebook.get_n_pages()):
+                page = self.notebook.get_nth_page(index)
+                if (
+                    index != self.notebook.get_current_page()
+                    and background_tab_should_pause(
+                        page.background_since,
+                        now,
+                        self.pause_background_tabs_enabled,
+                    )
+                ):
+                    self.pause_page(page)
+            return GLib.SOURCE_CONTINUE
+
+        def pause_other_tabs(self) -> None:
+            active_index = self.notebook.get_current_page()
+            paused = 0
+            for index in range(self.notebook.get_n_pages()):
+                if index != active_index:
+                    paused += self.pause_page(self.notebook.get_nth_page(index))
+            self.status.set_text(f"Paused {paused} background tab(s)")
+
+        def on_pause_tabs_toggled(self, item) -> None:
+            self.pause_background_tabs_enabled = item.get_active()
+            self.store.set_setting(
+                "pause_background_tabs",
+                "1" if self.pause_background_tabs_enabled else "0",
+            )
+            self.status.set_text(
+                "Background tabs will pause after 3 minutes"
+                if self.pause_background_tabs_enabled
+                else "Automatic background-tab pausing disabled"
+            )
+
+        def on_load_images_toggled(self, item) -> None:
+            self.load_images = item.get_active()
+            self.store.set_setting("load_images", "1" if self.load_images else "0")
+            for index in range(self.notebook.get_n_pages()):
+                page = self.notebook.get_nth_page(index)
+                if page.webview:
+                    page.webview.get_settings().set_property(
+                        "auto-load-images", self.load_images
+                    )
+            self.status.set_text(
+                "Images enabled for new page loads"
+                if self.load_images
+                else "Images disabled for new page loads"
+            )
 
         def navigate_from_entry(self, _entry) -> None:
             view = self.current_view()
             if view:
-                view.load_uri(normalize_address(self.address.get_text()))
+                uri = normalize_address(self.address.get_text())
+                if uri == HOME_URL:
+                    self.open_in_current(uri)
+                else:
+                    page = self.page_for(view)
+                    if page:
+                        page.is_home = False
+                    view.load_uri(uri)
                 view.grab_focus()
 
         def on_title_changed(self, view, _param) -> None:
             page = self.page_for(view)
             if page:
                 title = view.get_title() or "New tab"
+                page.saved_title = title
                 prefix = "Private · " if page.private else ""
                 page.tab_title.set_text(prefix + title[:24])
                 page.tab_title.set_tooltip_text(title)
@@ -532,15 +904,22 @@ def main() -> int:
                 self.refresh_navigation()
 
         def on_uri_changed(self, view, _param) -> None:
+            page = self.page_for(view)
+            if page:
+                page.saved_uri = view.get_uri() or page.saved_uri
             if view == self.current_view():
                 uri = view.get_uri() or ""
-                self.address.set_text(uri)
+                if page and uri and uri != "about:blank":
+                    page.is_home = uri == HOME_URL
+                self.address.set_text("" if page and page.is_home else uri)
                 self.bookmark_button.set_image(
-                    Gtk.Image.new_from_icon_name(
+                    self.icon_image(
+                        "bookmark-saved.svg"
+                        if self.store.is_bookmarked(uri)
+                        else "bookmark.svg",
                         "starred-symbolic"
                         if self.store.is_bookmarked(uri)
                         else "non-starred-symbolic",
-                        Gtk.IconSize.BUTTON,
                     )
                 )
 
@@ -549,6 +928,11 @@ def main() -> int:
                 self.status.set_text("Loading…")
             elif event == WebKit2.LoadEvent.FINISHED:
                 page = self.page_for(view)
+                if page and page.restore_scroll:
+                    horizontal, vertical = page.saved_scroll
+                    page.scroller.get_hadjustment().set_value(horizontal)
+                    page.scroller.get_vadjustment().set_value(vertical)
+                    page.restore_scroll = False
                 if page and not page.private:
                     self.store.add_visit(view.get_uri() or "", view.get_title() or "")
                 self.status.set_text("Private browsing" if page and page.private else "Ready")
@@ -571,6 +955,19 @@ def main() -> int:
             uri = hit_test.get_link_uri()
             self.status.set_text(uri if uri else "")
 
+        def on_resource_load_started(self, _view, resource, _request) -> None:
+            if should_block_request(resource.get_uri(), self.block_ads):
+                resource.cancel()
+
+        def on_ad_block_toggled(self, item) -> None:
+            self.block_ads = item.get_active()
+            self.store.set_setting("block_ads", "1" if self.block_ads else "0")
+            self.status.set_text(
+                "Ad and tracker blocking enabled"
+                if self.block_ads
+                else "Ad and tracker blocking disabled"
+            )
+
         def page_for(self, view):
             for index in range(self.notebook.get_n_pages()):
                 page = self.notebook.get_nth_page(index)
@@ -581,6 +978,8 @@ def main() -> int:
         def refresh_navigation(self) -> None:
             view = self.current_view()
             if not view:
+                self.back_button.set_sensitive(False)
+                self.forward_button.set_sensitive(False)
                 return
             self.back_button.set_sensitive(view.can_go_back())
             self.forward_button.set_sensitive(view.can_go_forward())
@@ -657,7 +1056,24 @@ def main() -> int:
         def open_in_current(self, uri: str) -> None:
             view = self.current_view()
             if view:
-                view.load_uri(uri)
+                if uri == HOME_URL:
+                    page = self.page_for(view)
+                    if page:
+                        page.is_home = True
+                    view.load_html(
+                        homepage_html(
+                            Path(__file__).resolve().parent
+                            / "assets"
+                            / "pibreeze-logo.svg",
+                            self.store.bookmarks(),
+                        ),
+                        HOME_URL,
+                    )
+                else:
+                    page = self.page_for(view)
+                    if page:
+                        page.is_home = False
+                    view.load_uri(uri)
 
         def clear_history(self) -> None:
             self.store.clear_history()
@@ -764,6 +1180,15 @@ def main() -> int:
         def on_key_press(self, _widget, event):
             control = event.state & Gtk.accelerator_get_default_mod_mask()
             key = event.keyval
+            tab_switch_modifiers = (
+                Gdk.ModifierType.CONTROL_MASK,
+                Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK,
+            )
+            if key == Gdk.KEY_Tab and control in tab_switch_modifiers:
+                self.switch_tab(
+                    -1 if control & Gdk.ModifierType.SHIFT_MASK else 1
+                )
+                return True
             if control & Gdk.ModifierType.CONTROL_MASK:
                 if key in (Gdk.KEY_plus, Gdk.KEY_equal, Gdk.KEY_KP_Add):
                     self.change_zoom(0.1)
@@ -790,6 +1215,9 @@ def main() -> int:
                     action()
                     return True
             if control == (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK):
+                if Gdk.keyval_to_lower(key) == Gdk.KEY_t:
+                    self.reopen_closed_tab()
+                    return True
                 if Gdk.keyval_to_lower(key) == Gdk.KEY_p:
                     self.new_tab(HOME_URL, private=True)
                     return True
@@ -803,6 +1231,13 @@ def main() -> int:
             page = self.notebook.get_nth_page(self.notebook.get_current_page())
             if page:
                 self.close_page(page)
+
+        def switch_tab(self, direction: int) -> None:
+            count = self.notebook.get_n_pages()
+            current = self.notebook.get_current_page()
+            target = next_tab_index(current, count, direction)
+            if target >= 0:
+                self.notebook.set_current_page(target)
 
     from gi.repository import Gdk
 

@@ -42,6 +42,10 @@ mkdir -p "$app_dir" "$applications_dir"
 if [[ "$source_dir" != "$app_dir" ]]; then
     install -m 0755 "$source_dir/pibreeze.py" "$app_dir/pibreeze.py"
     install -m 0644 "$source_dir/README.md" "$app_dir/README.md"
+    if [[ -d "$source_dir/assets" ]]; then
+        mkdir -p "$app_dir/assets"
+        cp -R "$source_dir/assets/." "$app_dir/assets/"
+    fi
 fi
 
 cat > "$applications_dir/pibreeze.desktop" <<EOF

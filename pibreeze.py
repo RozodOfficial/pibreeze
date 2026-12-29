@@ -186,7 +186,7 @@ def create_website_data_manager(webkit, data_dir: Path, cache_dir: Path):
 def decode_update_response(response: dict) -> tuple[str, bytes]:
     if response.get("type") != "file" or response.get("encoding") != "base64":
         raise ValueError("GitHub did not return the PiBreeze source file.")
-    source = base64.b64decode(response["content"], validate=True)
+    source = base64.b64decode("".join(response["content"].split()), validate=True)
     blob = b"blob " + str(len(source)).encode("ascii") + b"\0" + source
     source_sha = hashlib.sha1(blob).hexdigest()
     if source_sha != response.get("sha"):
@@ -322,7 +322,7 @@ def main() -> int:
             gi.require_version("WebKit2", "4.1")
         except ValueError:
             gi.require_version("WebKit2", "4.0")
-        from gi.repository import Gio, GLib, Gtk, WebKit2
+        from gi.repository import GdkPixbuf, Gio, GLib, Gtk, WebKit2
     except (ImportError, ValueError) as exc:
         print(
             "PiBreeze needs GTK 3 and WebKitGTK 4.1. On Raspberry Pi OS, run:\n"
@@ -456,10 +456,12 @@ def main() -> int:
             self.toolbar.pack_start(self.menu_button, False, False, 0)
 
             self.notebook = Gtk.Notebook()
+            self.notebook.set_name("tabs")
             self.notebook.set_scrollable(True)
             self.notebook.set_show_border(False)
             self.notebook.connect("switch-page", self.on_switch_page)
             self.notebook.connect("page-removed", self.on_page_removed)
+            self.notebook.connect("size-allocate", self.on_tabs_size_allocate)
             outer.pack_start(self.notebook, True, True, 0)
 
             self.status = Gtk.Label()
@@ -486,6 +488,9 @@ def main() -> int:
                 #status { color: #718096; background: #ffffff; font-size: 9pt; }
                 notebook header { background: #f5f7fb; }
                 notebook tab { padding: 7px 12px; }
+                #tabs .paused-tab {
+                    border: 2px solid #3456e8; border-radius: 6px;
+                }
             """
             provider = Gtk.CssProvider()
             provider.load_from_data(css)
@@ -524,9 +529,14 @@ def main() -> int:
 
         def make_menu(self) -> Gtk.Popover:
             popover = Gtk.Popover()
+            scroll = Gtk.ScrolledWindow()
+            scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            scroll.set_max_content_height(420)
+            scroll.set_propagate_natural_height(True)
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
             box.set_border_width(8)
-            popover.add(box)
+            scroll.add(box)
+            popover.add(scroll)
             for label, action in (
                 ("Bookmarks", self.show_bookmarks),
                 ("History", self.show_history),
@@ -695,27 +705,38 @@ def main() -> int:
             page.saved_scroll = (0.0, 0.0)
             page.restore_scroll = False
             page.paused_label = None
-            page.is_home = uri == HOME_URL
+            page.is_home = page.saved_uri == HOME_URL
             page.scroller = Gtk.ScrolledWindow()
             page.scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
             page.pack_start(page.scroller, True, True, 0)
             view = self.create_web_view(page)
 
             tab = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            logo_path = Path(__file__).resolve().parent / "assets" / "pibreeze-logo.svg"
+            if logo_path.is_file():
+                pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(
+                    str(logo_path), 16, 16, True
+                )
+                logo = Gtk.Image.new_from_pixbuf(pixbuf)
+            else:
+                logo = Gtk.Image.new_from_icon_name("web-browser", Gtk.IconSize.MENU)
             title = Gtk.Label(label="Private tab" if private else "New tab")
             title.set_ellipsize(3)
-            title.set_max_width_chars(20)
+            title.set_max_width_chars(24)
             close = Gtk.Button()
             close.set_relief(Gtk.ReliefStyle.NONE)
             close.set_image(self.icon_image("close.svg", "window-close-symbolic"))
             close.connect("clicked", lambda _button: self.close_page(page))
+            tab.pack_start(logo, False, False, 0)
             tab.pack_start(title, True, True, 0)
             tab.pack_start(close, False, False, 0)
             page.tab_title = title
+            page.tab_label = tab
 
             index = self.notebook.append_page(page, tab)
             self.notebook.set_tab_reorderable(page, True)
             self.notebook.set_current_page(index)
+            self.update_tab_label_widths()
             page.show_all()
             if page.is_home:
                 view.load_html(
@@ -792,6 +813,7 @@ def main() -> int:
                 )
             else:
                 view.load_uri(page.saved_uri)
+            page.tab_label.get_style_context().remove_class("paused-tab")
 
         def pause_page(self, page) -> bool:
             view = page.webview
@@ -822,9 +844,25 @@ def main() -> int:
             page.tab_title.set_text(
                 ("Private · " if page.private else "")
                 + page.saved_title
-                + " · Paused"
             )
+            page.tab_label.get_style_context().add_class("paused-tab")
             return True
+
+        def on_tabs_size_allocate(self, _notebook, _allocation) -> None:
+            self.update_tab_label_widths()
+
+        def update_tab_label_widths(self) -> None:
+            count = self.notebook.get_n_pages()
+            if not count:
+                return
+            width_per_tab = self.notebook.get_allocated_width() / count
+            for index in range(count):
+                title = self.notebook.get_nth_page(index).tab_title
+                title.set_visible(width_per_tab >= 100)
+                if width_per_tab >= 100:
+                    title.set_max_width_chars(
+                        min(24, max(4, int((width_per_tab - 64) / 8)))
+                    )
 
         def pause_idle_tabs(self) -> bool:
             now = time.monotonic()
@@ -895,7 +933,7 @@ def main() -> int:
                 title = view.get_title() or "New tab"
                 page.saved_title = title
                 prefix = "Private · " if page.private else ""
-                page.tab_title.set_text(prefix + title[:24])
+                page.tab_title.set_text(prefix + title)
                 page.tab_title.set_tooltip_text(title)
                 if not page.private:
                     self.store.db.execute(
@@ -1000,7 +1038,11 @@ def main() -> int:
         def reload_page(self) -> None:
             view = self.current_view()
             if view:
-                view.reload()
+                page = self.page_for(view)
+                if page and page.is_home:
+                    self.open_in_current(HOME_URL)
+                else:
+                    view.reload()
 
         def go_home(self) -> None:
             self.open_in_current(HOME_URL)

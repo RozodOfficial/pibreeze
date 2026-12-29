@@ -189,10 +189,11 @@ class UpdateTests(unittest.TestCase):
     def test_validates_github_blob_before_accepting_update(self):
         source = b"APP_VERSION = '0.2.0'\n"
         blob = b"blob " + str(len(source)).encode("ascii") + b"\0" + source
+        encoded = base64.b64encode(source).decode("ascii")
         response = {
             "type": "file",
             "encoding": "base64",
-            "content": base64.b64encode(source).decode("ascii"),
+            "content": encoded[:8] + "\n" + encoded[8:] + "\n",
             "sha": hashlib.sha1(blob).hexdigest(),
         }
 

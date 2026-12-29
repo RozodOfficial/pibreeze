@@ -22,8 +22,10 @@ from urllib.parse import quote_plus, urlparse
 
 APP_NAME = "PiBreeze"
 HOME_URL = "pibreeze://home/"
+GAME_URL = "pibreeze://game/"
 SEARCH_URL = "https://duckduckgo.com/?q={}"
 MAX_HISTORY = 500
+MAX_HIGH_SCORES = 10
 BACKGROUND_TAB_PAUSE_SECONDS = 180
 MAX_RECENT_CLOSED_TABS = 10
 AD_BLOCKED_HOSTS = frozenset(
@@ -71,6 +73,8 @@ def normalize_address(value: str) -> str:
         return HOME_URL
     if value in {HOME_URL, "pibreeze://home"}:
         return HOME_URL
+    if value in {GAME_URL, "pibreeze://game"}:
+        return GAME_URL
     if any(char.isspace() for char in value) or "." not in value:
         return SEARCH_URL.format(quote_plus(value))
     if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", value):
@@ -167,6 +171,140 @@ button {{ border: 0; border-radius: 14px; padding: 0 22px; color: white;
 </main></body></html>"""
 
 
+def game_html(high_scores: list[int]) -> str:
+    score_data = json.dumps(high_scores)
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PiBreeze Arcade</title>
+<style>
+* {{ box-sizing: border-box; }}
+body {{ margin: 0; min-height: 100vh; display: grid; place-items: center;
+  background: #101528; color: #e9f2ff; font: 14px monospace; }}
+main {{ text-align: center; padding: 16px; }}
+h1 {{ color: #83cfff; font-size: 20px; letter-spacing: 3px; }}
+canvas {{ display: block; width: min(768px, 92vw); max-height: calc(100vh - 150px);
+  height: auto; margin: 12px auto; border: 3px solid #4b72c4;
+  background: #080d1d; image-rendering: pixelated; image-rendering: crisp-edges; }}
+canvas:focus {{ outline: 2px solid #83cfff; }}
+p {{ color: #aab9dc; }}
+#scores {{ color: #f6d778; }}
+</style></head><body><main>
+<h1>STAR DRIFTER</h1>
+<canvas id="game" width="256" height="224" tabindex="0"
+  aria-label="Star Drifter arcade game"></canvas>
+<p>Move: arrows or WASD &nbsp; Fire: space &nbsp; Start: space</p>
+<p id="scores"></p>
+</main>
+<script>
+"use strict";
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const scores = {score_data};
+const scoreLine = document.getElementById("scores");
+let keys = new Set(), bullets = [], enemies = [], enemyBullets = [], stars = [];
+let score = 0, lives = 3, frame = 0, running = false, ended = false;
+let player = {{ x: 128, y: 192 }};
+for (let i = 0; i < 38; i++) stars.push({{x:(i*73)%256,y:(i*47)%224,s:1+(i%2)}});
+function showScores() {{
+  scoreLine.textContent = "TOP SCORES  " + (scores.length ? scores.join("  ·  ") : "—");
+}}
+showScores();
+function pixel(x,y,color,w=1,h=1) {{
+  ctx.fillStyle=color; ctx.fillRect(Math.round(x),Math.round(y),w,h);
+}}
+function ship(x,y,color="#72e6ff") {{
+  pixel(x-2,y+3,"#3157a8",5,2); pixel(x-1,y+1,color,3,3);
+  pixel(x,y-2,"#e8fbff",1,4); pixel(x-4,y+4,"#ffcb68",1,2);
+  pixel(x+4,y+4,"#ffcb68",1,2);
+}}
+function start() {{
+  score=0; lives=3; frame=0; bullets=[]; enemies=[]; enemyBullets=[];
+  player={{x:128,y:192}}; running=true; ended=false;
+}}
+function finish() {{
+  running=false; ended=true;
+  scores.push(score); scores.sort((a,b)=>b-a); scores.length=Math.min(scores.length,10);
+  showScores();
+  if (window.webkit && window.webkit.messageHandlers &&
+      window.webkit.messageHandlers.pibreezeGame) {{
+    window.webkit.messageHandlers.pibreezeGame.postMessage({{type:"score",score}});
+  }}
+}}
+function hit(ax,ay,bx,by,r=5) {{ return Math.abs(ax-bx)<r && Math.abs(ay-by)<r; }}
+function draw() {{
+  ctx.fillStyle="#080d1d"; ctx.fillRect(0,0,256,224);
+  for (const star of stars) {{
+    pixel(star.x,star.y,frame%5===0?"#8294c7":"#35446f",star.s,star.s);
+    star.y=(star.y+1)%224;
+  }}
+  ctx.fillStyle="#cbd8ff"; ctx.font="8px monospace";
+  ctx.fillText("SCORE "+String(score).padStart(6,"0"),8,12);
+  ctx.fillText("LIVES "+lives,202,12);
+  if (running) {{
+    if (keys.has("ArrowLeft")||keys.has("a")) player.x-=2;
+    if (keys.has("ArrowRight")||keys.has("d")) player.x+=2;
+    if (keys.has("ArrowUp")||keys.has("w")) player.y-=2;
+    if (keys.has("ArrowDown")||keys.has("s")) player.y+=2;
+    player.x=Math.max(8,Math.min(248,player.x)); player.y=Math.max(26,Math.min(214,player.y));
+    if (keys.has(" ") && frame%9===0) bullets.push({{x:player.x,y:player.y-5}});
+    if (frame%48===0) {{
+      const x=20+((frame*37)%216);
+      enemies.push({{x,y:-6,phase:frame%80}});
+    }}
+    if (frame%72===0 && enemies.length) {{
+      const target=enemies[frame%enemies.length];
+      enemyBullets.push({{x:target.x,y:target.y+4}});
+    }}
+    for (const b of bullets) {{ b.y-=4; pixel(b.x,b.y,"#8ffff0"); }}
+    bullets=bullets.filter(b=>!b.dead && b.y>16);
+    for (const e of enemies) {{
+      e.y+=0.65; e.x+=Math.sin((frame+e.phase)/16)*0.7;
+      pixel(e.x-3,e.y-2,"#ff6389",7,2); pixel(e.x-5,e.y,"#ff6389",11,3);
+      pixel(e.x-3,e.y+3,"#b73867",2,2); pixel(e.x+2,e.y+3,"#b73867",2,2);
+      if (e.y>224) e.dead=true;
+      if (!e.dead) for (const b of bullets) if (!b.dead && hit(e.x,e.y,b.x,b.y,7)) {{
+          e.dead=true; b.dead=true; score+=100;
+        }}
+      if (!e.dead && hit(e.x,e.y,player.x,player.y,8)) {{
+        e.dead=true; lives--;
+      }}
+    }}
+    enemies=enemies.filter(e=>!e.dead);
+    for (const b of enemyBullets) {{
+      b.y+=2; pixel(b.x,b.y,"#ffcf6e",2,3);
+      if (hit(b.x,b.y,player.x,player.y,6)) {{ b.dead=true; lives--; }}
+    }}
+    enemyBullets=enemyBullets.filter(b=>!b.dead && b.y<230);
+    if (lives<=0) finish();
+    ship(player.x,player.y);
+  }} else {{
+    ctx.textAlign="center"; ctx.fillStyle="#eff7ff"; ctx.font="bold 12px monospace";
+    ctx.fillText(ended?"FLIGHT OVER":"STAR DRIFTER",128,96);
+    ctx.fillStyle="#83cfff"; ctx.font="9px monospace";
+    ctx.fillText(ended?"PRESS SPACE TO FLY AGAIN":"PRESS SPACE TO START",128,116);
+    ctx.textAlign="left";
+  }}
+  frame++;
+  requestAnimationFrame(draw);
+}}
+window.addEventListener("keydown",event=>{{
+  if (["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"," "].includes(event.key)) event.preventDefault();
+  keys.add(event.key);
+  if (event.key===" " && !running) start();
+}});
+window.addEventListener("keyup",event=>keys.delete(event.key));
+canvas.addEventListener("pointermove",event=>{{
+  if (!running) return;
+  const box=canvas.getBoundingClientRect();
+  player.x=(event.clientX-box.left)*256/box.width;
+  player.y=(event.clientY-box.top)*224/box.height;
+}});
+canvas.addEventListener("pointerdown",()=>canvas.focus());
+draw();
+</script></body></html>"""
+
+
 def browser_storage_paths() -> tuple[Path, Path]:
     data_root = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
     cache_root = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
@@ -237,11 +375,31 @@ class BrowserStore:
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(self.path.parent, 0o700)
         self.db = sqlite3.connect(self.path)
+        self.db.execute("PRAGMA foreign_keys = ON")
         os.chmod(self.path, 0o600)
+        bookmark_items_preexisting = self.db.execute(
+            "SELECT 1 FROM sqlite_master "
+            "WHERE type = 'table' AND name = 'bookmark_items'"
+        ).fetchone() is not None
+        legacy_bookmarks_exist = self.db.execute(
+            "SELECT 1 FROM sqlite_master "
+            "WHERE type = 'table' AND name = 'bookmarks'"
+        ).fetchone() is not None
         self.db.execute(
-            "CREATE TABLE IF NOT EXISTS bookmarks "
-            "(url TEXT PRIMARY KEY, title TEXT NOT NULL)"
+            "CREATE TABLE IF NOT EXISTS bookmark_items ("
+            "id INTEGER PRIMARY KEY, "
+            "parent_id INTEGER REFERENCES bookmark_items(id) ON DELETE CASCADE, "
+            "kind TEXT NOT NULL CHECK (kind IN ('folder', 'bookmark')), "
+            "title TEXT NOT NULL, url TEXT, icon_only INTEGER NOT NULL DEFAULT 0, "
+            "icon BLOB, "
+            "CHECK ((kind = 'folder' AND url IS NULL) OR "
+            "(kind = 'bookmark' AND url IS NOT NULL)))"
         )
+        if legacy_bookmarks_exist and not bookmark_items_preexisting:
+            self.db.execute(
+                "INSERT INTO bookmark_items (kind, title, url) "
+                "SELECT 'bookmark', title, url FROM bookmarks"
+            )
         self.db.execute(
             "CREATE TABLE IF NOT EXISTS history "
             "(id INTEGER PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL, "
@@ -250,6 +408,11 @@ class BrowserStore:
         self.db.execute(
             "CREATE TABLE IF NOT EXISTS settings "
             "(key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+        )
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS high_scores "
+            "(id INTEGER PRIMARY KEY, score INTEGER NOT NULL CHECK (score >= 0), "
+            "achieved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)"
         )
         self.db.commit()
 
@@ -268,26 +431,118 @@ class BrowserStore:
 
     def bookmarks(self) -> list[tuple[str, str]]:
         return self.db.execute(
-            "SELECT url, title FROM bookmarks ORDER BY title COLLATE NOCASE"
+            "SELECT url, title FROM bookmark_items "
+            "WHERE kind = 'bookmark' ORDER BY title COLLATE NOCASE"
         ).fetchall()
 
     def is_bookmarked(self, url: str) -> bool:
         return self.db.execute(
-            "SELECT 1 FROM bookmarks WHERE url = ?", (url,)
+            "SELECT 1 FROM bookmark_items "
+            "WHERE kind = 'bookmark' AND url = ? LIMIT 1", (url,)
         ).fetchone() is not None
 
     def toggle_bookmark(self, url: str, title: str) -> bool:
         if self.is_bookmarked(url):
-            self.db.execute("DELETE FROM bookmarks WHERE url = ?", (url,))
+            self.db.execute(
+                "DELETE FROM bookmark_items WHERE kind = 'bookmark' AND url = ?",
+                (url,),
+            )
             saved = False
         else:
-            self.db.execute(
-                "INSERT OR REPLACE INTO bookmarks (url, title) VALUES (?, ?)",
-                (url, title or url),
-            )
+            self.add_bookmark(url, title or url)
             saved = True
         self.db.commit()
         return saved
+
+    def bookmark_items(self, parent_id: int | None = None) -> list[tuple]:
+        return self.db.execute(
+            "SELECT id, parent_id, kind, title, url, icon_only, icon "
+            "FROM bookmark_items WHERE parent_id IS ? "
+            "ORDER BY kind = 'bookmark', title COLLATE NOCASE",
+            (parent_id,),
+        ).fetchall()
+
+    def bookmark_folders(self) -> list[tuple[int | None, str]]:
+        folders: list[tuple[int | None, str]] = [(None, "Bookmarks")]
+
+        def visit(parent_id: int | None, prefix: str) -> None:
+            children = self.db.execute(
+                "SELECT id, title FROM bookmark_items "
+                "WHERE kind = 'folder' AND parent_id IS ? "
+                "ORDER BY title COLLATE NOCASE",
+                (parent_id,),
+            ).fetchall()
+            for item_id, title in children:
+                path = f"{prefix} / {title}" if prefix else title
+                folders.append((item_id, path))
+                visit(item_id, path)
+
+        visit(None, "")
+        return folders
+
+    def _validate_bookmark_parent(self, parent_id: int | None) -> None:
+        if parent_id is not None and self.db.execute(
+            "SELECT 1 FROM bookmark_items WHERE id = ? AND kind = 'folder'",
+            (parent_id,),
+        ).fetchone() is None:
+            raise ValueError("Bookmarks can only be placed inside a folder.")
+
+    def add_bookmark(
+        self,
+        url: str,
+        title: str,
+        parent_id: int | None = None,
+        icon_only: bool = False,
+        icon: bytes | None = None,
+    ) -> int:
+        self._validate_bookmark_parent(parent_id)
+        cursor = self.db.execute(
+            "INSERT INTO bookmark_items "
+            "(parent_id, kind, title, url, icon_only, icon) "
+            "VALUES (?, 'bookmark', ?, ?, ?, ?)",
+            (parent_id, title or url, url, int(icon_only), icon),
+        )
+        self.db.commit()
+        return cursor.lastrowid
+
+    def add_bookmark_folder(
+        self, title: str, parent_id: int | None = None
+    ) -> int:
+        self._validate_bookmark_parent(parent_id)
+        cursor = self.db.execute(
+            "INSERT INTO bookmark_items (parent_id, kind, title) "
+            "VALUES (?, 'folder', ?)",
+            (parent_id, title),
+        )
+        self.db.commit()
+        return cursor.lastrowid
+
+    def update_bookmark(
+        self,
+        item_id: int,
+        title: str,
+        url: str,
+        parent_id: int | None,
+        icon_only: bool,
+    ) -> None:
+        self._validate_bookmark_parent(parent_id)
+        self.db.execute(
+            "UPDATE bookmark_items SET title = ?, url = ?, parent_id = ?, icon_only = ? "
+            "WHERE id = ? AND kind = 'bookmark'",
+            (title, url, parent_id, int(icon_only), item_id),
+        )
+        self.db.commit()
+
+    def rename_bookmark_folder(self, item_id: int, title: str) -> None:
+        self.db.execute(
+            "UPDATE bookmark_items SET title = ? WHERE id = ? AND kind = 'folder'",
+            (title, item_id),
+        )
+        self.db.commit()
+
+    def delete_bookmark_item(self, item_id: int) -> None:
+        self.db.execute("DELETE FROM bookmark_items WHERE id = ?", (item_id,))
+        self.db.commit()
 
     def recent_history(self, limit: int = 100) -> list[tuple[str, str]]:
         return self.db.execute(
@@ -309,6 +564,24 @@ class BrowserStore:
             "INSERT INTO settings (key, value) VALUES (?, ?) "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             (key, value),
+        )
+        self.db.commit()
+
+    def recent_high_scores(self) -> list[int]:
+        rows = self.db.execute(
+            "SELECT score FROM high_scores ORDER BY score DESC, id ASC LIMIT ?",
+            (MAX_HIGH_SCORES,),
+        ).fetchall()
+        return [row[0] for row in rows]
+
+    def add_high_score(self, score: int) -> None:
+        if type(score) is not int or score < 0:
+            raise ValueError("High scores must be non-negative integers.")
+        self.db.execute("INSERT INTO high_scores (score) VALUES (?)", (score,))
+        self.db.execute(
+            "DELETE FROM high_scores WHERE id NOT IN "
+            "(SELECT id FROM high_scores ORDER BY score DESC, id ASC LIMIT ?)",
+            (MAX_HIGH_SCORES,),
         )
         self.db.commit()
 
@@ -433,8 +706,8 @@ def main() -> int:
 
             self.bookmark_button = self.tool_button(
                 "starred-symbolic",
-                "Bookmark this page",
-                self.toggle_bookmark,
+                "Show bookmarks",
+                self.toggle_bookmarks_bar,
                 "bookmark.svg",
             )
             self.toolbar.pack_start(self.bookmark_button, False, False, 0)
@@ -455,6 +728,54 @@ def main() -> int:
             self.menu_button.set_popover(self.make_menu())
             self.toolbar.pack_start(self.menu_button, False, False, 0)
 
+            self.bookmark_revealer = Gtk.Revealer()
+            self.bookmark_revealer.set_transition_type(
+                Gtk.RevealerTransitionType.SLIDE_DOWN
+            )
+            self.bookmark_revealer.set_transition_duration(180)
+            bookmark_bar = Gtk.Box(
+                orientation=Gtk.Orientation.HORIZONTAL, spacing=6
+            )
+            bookmark_bar.set_border_width(5)
+            bookmark_bar.set_name("bookmark-bar")
+            self.add_bookmark_button = Gtk.Button()
+            self.add_bookmark_button.set_relief(Gtk.ReliefStyle.NONE)
+            self.add_bookmark_button.set_image(
+                Gtk.Image.new_from_icon_name("list-add-symbolic", Gtk.IconSize.BUTTON)
+            )
+            self.add_bookmark_button.set_tooltip_text("Add bookmark")
+            self.add_bookmark_button.connect(
+                "clicked", lambda _button: self.show_add_bookmark()
+            )
+            bookmark_bar.pack_start(
+                self.add_bookmark_button, False, False, 0
+            )
+            self.add_folder_button = Gtk.Button()
+            self.add_folder_button.set_relief(Gtk.ReliefStyle.NONE)
+            self.add_folder_button.set_image(
+                Gtk.Image.new_from_icon_name("folder-new-symbolic", Gtk.IconSize.BUTTON)
+            )
+            self.add_folder_button.set_tooltip_text("Create bookmark folder")
+            self.add_folder_button.connect(
+                "clicked", lambda _button: self.show_add_folder(None)
+            )
+            bookmark_bar.pack_start(self.add_folder_button, False, False, 0)
+            scroll = Gtk.ScrolledWindow()
+            scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+            self.bookmark_bar_items = Gtk.Box(
+                orientation=Gtk.Orientation.HORIZONTAL, spacing=4
+            )
+            scroll.add(self.bookmark_bar_items)
+            bookmark_bar.pack_start(scroll, True, True, 0)
+            bookmark_bar_event_box = Gtk.EventBox()
+            bookmark_bar_event_box.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+            bookmark_bar_event_box.add(bookmark_bar)
+            bookmark_bar_event_box.connect(
+                "button-press-event", self.on_bookmark_bar_button_press
+            )
+            self.bookmark_revealer.add(bookmark_bar_event_box)
+            outer.pack_start(self.bookmark_revealer, False, False, 0)
+
             self.notebook = Gtk.Notebook()
             self.notebook.set_name("tabs")
             self.notebook.set_scrollable(True)
@@ -473,6 +794,7 @@ def main() -> int:
             self.status.set_margin_end(4)
             outer.pack_start(self.status, False, False, 0)
             self.install_style()
+            self.rebuild_bookmark_bar()
             self.new_tab(HOME_URL)
 
         def install_style(self) -> None:
@@ -486,6 +808,9 @@ def main() -> int:
                 }
                 #address:focus { border-color: #6487e8; background: #ffffff; }
                 #status { color: #718096; background: #ffffff; font-size: 9pt; }
+                #bookmark-bar {
+                    background: #f8faff; border-bottom: 1px solid #e4e8f0;
+                }
                 notebook header { background: #f5f7fb; }
                 notebook tab { padding: 7px 12px; }
                 #tabs .paused-tab {
@@ -541,6 +866,7 @@ def main() -> int:
                 ("Bookmarks", self.show_bookmarks),
                 ("History", self.show_history),
                 ("Downloads", self.show_downloads),
+                ("Play Star Drifter", lambda: self.open_in_current(GAME_URL)),
                 ("Find in page", self.show_find),
                 ("Zoom in", lambda: self.change_zoom(0.1)),
                 ("Zoom out", lambda: self.change_zoom(-0.1)),
@@ -569,6 +895,317 @@ def main() -> int:
             images_item.connect("toggled", self.on_load_images_toggled)
             box.pack_start(images_item, False, False, 0)
             return popover
+
+        def on_bookmark_bar_button_press(self, _widget, event) -> bool:
+            if event.button != 3:
+                return False
+            menu = Gtk.Menu()
+            add_bookmark = Gtk.MenuItem(label="Add bookmark…")
+            add_bookmark.connect(
+                "activate", lambda _item: self.show_add_bookmark()
+            )
+            create_folder = Gtk.MenuItem(label="Create folder…")
+            create_folder.connect(
+                "activate", lambda _item: self.show_add_folder(None)
+            )
+            menu.append(add_bookmark)
+            menu.append(create_folder)
+            menu.show_all()
+            menu.popup_at_pointer(event)
+            return True
+
+        def folder_combo(self, selected_id: int | None = None):
+            combo = Gtk.ComboBoxText()
+            folders = self.store.bookmark_folders()
+            for folder_id, path in folders:
+                combo.append(str(folder_id) if folder_id is not None else "", path)
+            combo.set_active_id(
+                str(selected_id) if selected_id is not None else ""
+            )
+            return combo
+
+        def show_add_bookmark(self, item: tuple | None = None) -> None:
+            view = self.current_view()
+            current_uri = (
+                view.get_uri() if view else None
+            ) or (item[4] if item else "")
+            current_title = (
+                (view.get_title() or current_uri)
+                if view and not item
+                else item[3] if item else current_uri
+            )
+            dialog = Gtk.Dialog(
+                title="Edit bookmark" if item else "Add bookmark",
+                transient_for=self.window,
+                modal=True,
+            )
+            dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+            dialog.add_button("Save", Gtk.ResponseType.OK)
+            dialog.set_default_size(440, -1)
+            grid = Gtk.Grid(column_spacing=10, row_spacing=8, margin=12)
+            title_entry = Gtk.Entry(text=current_title or "")
+            url_entry = Gtk.Entry(text=current_uri or "")
+            icon_only = Gtk.CheckButton(label="Show icon only in the bookmarks bar")
+            folder = self.folder_combo(item[1] if item else None)
+            for row, label, widget in (
+                (0, "Name", title_entry),
+                (1, "Address", url_entry),
+                (2, "Folder", folder),
+            ):
+                grid.attach(Gtk.Label(label=label, xalign=0), 0, row, 1, 1)
+                grid.attach(widget, 1, row, 1, 1)
+            icon_only.set_active(bool(item[5]) if item else False)
+            grid.attach(icon_only, 0, 3, 2, 1)
+            dialog.get_content_area().pack_start(grid, True, True, 0)
+            dialog.show_all()
+            if dialog.run() == Gtk.ResponseType.OK:
+                title = title_entry.get_text().strip()
+                address = normalize_address(url_entry.get_text())
+                if not title or not address:
+                    self.show_error("A bookmark needs both a name and an address.")
+                else:
+                    parent_id = int(folder.get_active_id()) if folder.get_active_id() else None
+                    icon = item[6] if item else self.current_favicon()
+                    if item:
+                        self.store.update_bookmark(
+                            item[0], title, address, parent_id,
+                            icon_only.get_active(),
+                        )
+                    else:
+                        self.store.add_bookmark(
+                            address, title, parent_id, icon_only.get_active(), icon
+                        )
+                    self.rebuild_bookmark_bar()
+                    self.status.set_text("Bookmark saved")
+            dialog.destroy()
+
+        def current_favicon(self) -> bytes | None:
+            view = self.current_view()
+            pixbuf = view.get_favicon() if view else None
+            if not pixbuf:
+                return None
+            result = pixbuf.save_to_bufferv("png", [], [])
+            if not result[0]:
+                return None
+            return bytes(result[1])
+
+        def bookmark_image(self, icon: bytes | None) -> Gtk.Image:
+            if icon:
+                loader = GdkPixbuf.PixbufLoader.new_with_type("png")
+                loader.write(icon)
+                loader.close()
+                pixbuf = loader.get_pixbuf()
+                if pixbuf:
+                    scaled = pixbuf.scale_simple(
+                        16, 16, GdkPixbuf.InterpType.BILINEAR
+                    )
+                    return Gtk.Image.new_from_pixbuf(scaled)
+            return Gtk.Image.new_from_icon_name(
+                "web-browser-symbolic", Gtk.IconSize.MENU
+            )
+
+        def bookmark_button_for(self, item: tuple) -> Gtk.Button:
+            button = Gtk.Button()
+            button.set_relief(Gtk.ReliefStyle.NONE)
+            button.set_image(self.bookmark_image(item[6]))
+            if not item[5]:
+                button.set_label(item[3])
+                button.set_always_show_image(True)
+            button.set_tooltip_text(f"{item[3]}\n{item[4]}")
+            button.connect(
+                "clicked", lambda _button, uri=item[4]: self.open_in_current(uri)
+            )
+            manage = Gtk.Menu()
+            edit = Gtk.MenuItem(label="Edit bookmark…")
+            edit.connect("activate", lambda _menu_item, saved=item: self.show_add_bookmark(saved))
+            remove = Gtk.MenuItem(label="Remove bookmark")
+            remove.connect("activate", lambda _menu_item, item_id=item[0]: self.remove_bookmark(item_id))
+            manage.append(edit)
+            manage.append(remove)
+            button.connect("button-press-event", self.show_item_context_menu, manage)
+            return button
+
+        def bookmark_menu(self, parent_id: int | None = None):
+            menu = Gtk.Menu()
+            for item in self.store.bookmark_items(parent_id):
+                if item[2] == "folder":
+                    entry = Gtk.ImageMenuItem()
+                    entry.set_label(item[3])
+                    entry.set_image(
+                        Gtk.Image.new_from_icon_name(
+                            "folder-symbolic", Gtk.IconSize.MENU
+                        )
+                    )
+                    entry.set_always_show_image(True)
+                    entry.set_submenu(self.bookmark_menu(item[0]))
+                    folder_menu = entry.get_submenu()
+                    folder_menu.append(Gtk.SeparatorMenuItem())
+                    self.append_folder_actions(folder_menu, item[0])
+                else:
+                    entry = Gtk.ImageMenuItem()
+                    entry.set_label(item[3])
+                    entry.set_image(self.bookmark_image(item[6]))
+                    entry.set_always_show_image(True)
+                    entry.connect(
+                        "activate",
+                        lambda _menu_item, uri=item[4]: self.open_in_current(uri),
+                    )
+                    actions = Gtk.Menu()
+                    edit = Gtk.MenuItem(label="Edit bookmark…")
+                    edit.connect(
+                        "activate",
+                        lambda _menu_item, saved=item: self.show_add_bookmark(saved),
+                    )
+                    remove = Gtk.MenuItem(label="Remove bookmark")
+                    remove.connect(
+                        "activate",
+                        lambda _menu_item, item_id=item[0]: self.remove_bookmark(item_id),
+                    )
+                    actions.append(edit)
+                    actions.append(remove)
+                    entry.connect(
+                        "button-press-event",
+                        self.show_item_context_menu,
+                        actions,
+                    )
+                menu.append(entry)
+            return menu
+
+        def append_folder_actions(self, menu, folder_id: int) -> None:
+            add = Gtk.MenuItem(label="New subfolder…")
+            add.connect(
+                "activate",
+                lambda _menu_item, parent_id=folder_id: self.show_add_folder(parent_id),
+            )
+            rename = Gtk.MenuItem(label="Rename folder…")
+            rename.connect(
+                "activate",
+                lambda _menu_item, parent_id=folder_id: self.rename_folder(parent_id),
+            )
+            remove = Gtk.MenuItem(label="Delete folder")
+            remove.connect(
+                "activate",
+                lambda _menu_item, parent_id=folder_id: self.remove_bookmark(parent_id),
+            )
+            for entry in (add, rename, remove):
+                menu.append(entry)
+
+        def show_item_context_menu(self, _widget, event, menu) -> bool:
+            if event.button == 3:
+                menu.show_all()
+                menu.popup_at_pointer(event)
+                return True
+            return False
+
+        def rebuild_bookmark_bar(self) -> None:
+            for child in self.bookmark_bar_items.get_children():
+                self.bookmark_bar_items.remove(child)
+                child.destroy()
+            for item in self.store.bookmark_items():
+                if item[2] == "folder":
+                    button = Gtk.MenuButton()
+                    button.set_relief(Gtk.ReliefStyle.NONE)
+                    button.set_label(item[3])
+                    button.set_image(
+                        Gtk.Image.new_from_icon_name(
+                            "folder-symbolic", Gtk.IconSize.MENU
+                        )
+                    )
+                    button.set_always_show_image(True)
+                    button.set_tooltip_text(item[3])
+                    button.set_popup(self.bookmark_menu(item[0]))
+                    context = Gtk.Menu()
+                    self.append_folder_actions(context, item[0])
+                    button.connect(
+                        "button-press-event",
+                        self.show_item_context_menu,
+                        context,
+                    )
+                else:
+                    button = self.bookmark_button_for(item)
+                self.bookmark_bar_items.pack_start(button, False, False, 0)
+            self.bookmark_bar_items.show_all()
+
+        def toggle_bookmarks_bar(self) -> None:
+            visible = not self.bookmark_revealer.get_reveal_child()
+            self.bookmark_revealer.set_reveal_child(visible)
+
+        def remove_bookmark(self, item_id: int) -> None:
+            self.store.delete_bookmark_item(item_id)
+            self.rebuild_bookmark_bar()
+            self.status.set_text("Bookmark or folder removed")
+
+        def show_add_folder(self, parent_id: int | None) -> None:
+            dialog = Gtk.Dialog(
+                title="New bookmark folder",
+                transient_for=self.window,
+                modal=True,
+            )
+            dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+            dialog.add_button("Create", Gtk.ResponseType.OK)
+            grid = Gtk.Grid(column_spacing=10, row_spacing=8, margin=12)
+            name = Gtk.Entry()
+            name.set_placeholder_text("Folder name")
+            folder = self.folder_combo(parent_id)
+            grid.attach(Gtk.Label(label="Name", xalign=0), 0, 0, 1, 1)
+            grid.attach(name, 1, 0, 1, 1)
+            grid.attach(Gtk.Label(label="Inside", xalign=0), 0, 1, 1, 1)
+            grid.attach(folder, 1, 1, 1, 1)
+            dialog.get_content_area().pack_start(grid, True, True, 0)
+            dialog.show_all()
+            if dialog.run() == Gtk.ResponseType.OK:
+                title = name.get_text().strip()
+                if title:
+                    selected = folder.get_active_id()
+                    self.store.add_bookmark_folder(
+                        title, int(selected) if selected else None
+                    )
+                    self.rebuild_bookmark_bar()
+                    self.status.set_text("Bookmark folder created")
+                else:
+                    self.show_error("A folder needs a name.")
+            dialog.destroy()
+
+        def rename_folder(self, folder_id: int) -> None:
+            row = self.store.db.execute(
+                "SELECT title FROM bookmark_items WHERE id = ? AND kind = 'folder'",
+                (folder_id,),
+            ).fetchone()
+            if not row:
+                return
+            dialog = Gtk.Dialog(
+                title="Rename bookmark folder",
+                transient_for=self.window,
+                modal=True,
+            )
+            dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+            dialog.add_button("Save", Gtk.ResponseType.OK)
+            entry = Gtk.Entry(text=row[0])
+            entry.set_margin_start(12)
+            entry.set_margin_end(12)
+            entry.set_margin_top(12)
+            entry.set_margin_bottom(12)
+            dialog.get_content_area().pack_start(entry, True, True, 0)
+            dialog.show_all()
+            if dialog.run() == Gtk.ResponseType.OK:
+                title = entry.get_text().strip()
+                if title:
+                    self.store.rename_bookmark_folder(folder_id, title)
+                    self.rebuild_bookmark_bar()
+                else:
+                    self.show_error("A folder needs a name.")
+            dialog.destroy()
+
+        def show_error(self, message: str) -> None:
+            dialog = Gtk.MessageDialog(
+                transient_for=self.window,
+                modal=True,
+                message_type=Gtk.MessageType.ERROR,
+                buttons=Gtk.ButtonsType.OK,
+                text=message,
+            )
+            dialog.run()
+            dialog.destroy()
 
         def check_for_updates(self, automatic: bool = False) -> bool:
             if not automatic:
@@ -680,6 +1317,12 @@ def main() -> int:
             view.connect("web-process-terminated", self.on_process_terminated)
             view.connect("mouse-target-changed", self.on_mouse_target_changed)
             view.connect("resource-load-started", self.on_resource_load_started)
+            manager = view.get_user_content_manager()
+            manager.register_script_message_handler("pibreezeGame")
+            manager.connect(
+                "script-message-received::pibreezeGame",
+                lambda _manager, message: self.on_game_message(view, message),
+            )
             page.webview = view
             page.scroller.add(view)
             return view
@@ -706,6 +1349,7 @@ def main() -> int:
             page.restore_scroll = False
             page.paused_label = None
             page.is_home = page.saved_uri == HOME_URL
+            page.is_game = page.saved_uri == GAME_URL
             page.scroller = Gtk.ScrolledWindow()
             page.scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
             page.pack_start(page.scroller, True, True, 0)
@@ -738,19 +1382,46 @@ def main() -> int:
             self.notebook.set_current_page(index)
             self.update_tab_label_widths()
             page.show_all()
+            self.load_page_uri(page, view, page.saved_uri)
+            self.address.grab_focus()
+
+        def load_page_uri(self, page, view, uri: str) -> None:
+            page.saved_uri = uri
+            page.is_home = uri == HOME_URL
+            page.is_game = uri == GAME_URL
             if page.is_home:
                 view.load_html(
                     homepage_html(
                         Path(__file__).resolve().parent
                         / "assets"
                         / "pibreeze-logo.svg",
-                        self.store.bookmarks(),
+                        [],
                     ),
                     HOME_URL,
                 )
+            elif page.is_game:
+                high_scores = [] if page.private else self.store.recent_high_scores()
+                view.load_html(game_html(high_scores), GAME_URL)
             else:
-                view.load_uri(page.saved_uri)
-            self.address.grab_focus()
+                view.load_uri(uri)
+
+        def on_game_message(self, view, message) -> None:
+            page = self.page_for(view)
+            if not page or page.private or not page.is_game:
+                return
+            try:
+                payload = json.loads(message.get_js_value().to_json(0))
+                if (
+                    not isinstance(payload, dict)
+                    or payload.get("type") != "score"
+                    or type(payload.get("score")) is not int
+                    or payload["score"] < 0
+                ):
+                    raise ValueError("Invalid game score message.")
+                self.store.add_high_score(payload["score"])
+                self.status.set_text("Arcade high score saved")
+            except (TypeError, ValueError, json.JSONDecodeError) as error:
+                self.status.set_text(f"Could not save arcade score: {error}")
 
         def close_page(self, page) -> None:
             index = self.notebook.page_num(page)
@@ -786,6 +1457,8 @@ def main() -> int:
             self.restore_page(page)
             if getattr(page, "is_home", False):
                 self.address.set_text("")
+            elif getattr(page, "is_game", False):
+                self.address.set_text(GAME_URL)
             elif page.webview and page.webview.get_uri():
                 self.address.set_text(page.webview.get_uri())
             self.refresh_navigation()
@@ -801,18 +1474,7 @@ def main() -> int:
             view.set_zoom_level(page.saved_zoom)
             page.restore_scroll = True
             page.show_all()
-            if page.is_home:
-                view.load_html(
-                    homepage_html(
-                        Path(__file__).resolve().parent
-                        / "assets"
-                        / "pibreeze-logo.svg",
-                        self.store.bookmarks(),
-                    ),
-                    HOME_URL,
-                )
-            else:
-                view.load_uri(page.saved_uri)
+            self.load_page_uri(page, view, page.saved_uri)
             page.tab_label.get_style_context().remove_class("paused-tab")
 
         def pause_page(self, page) -> bool:
@@ -827,6 +1489,7 @@ def main() -> int:
                 page.scroller.get_vadjustment().get_value(),
             )
             page.is_home = page.saved_uri == HOME_URL
+            page.is_game = page.saved_uri == GAME_URL
             if page.findbar:
                 page.remove(page.findbar)
                 page.findbar = None
@@ -918,13 +1581,9 @@ def main() -> int:
             view = self.current_view()
             if view:
                 uri = normalize_address(self.address.get_text())
-                if uri == HOME_URL:
-                    self.open_in_current(uri)
-                else:
-                    page = self.page_for(view)
-                    if page:
-                        page.is_home = False
-                    view.load_uri(uri)
+                page = self.page_for(view)
+                if page:
+                    self.load_page_uri(page, view, uri)
                 view.grab_focus()
 
         def on_title_changed(self, view, _param) -> None:
@@ -952,7 +1611,13 @@ def main() -> int:
                 uri = view.get_uri() or ""
                 if page and uri and uri != "about:blank":
                     page.is_home = uri == HOME_URL
-                self.address.set_text("" if page and page.is_home else uri)
+                    page.is_game = uri == GAME_URL
+                if page and page.is_home:
+                    self.address.set_text("")
+                elif page and page.is_game:
+                    self.address.set_text(GAME_URL)
+                else:
+                    self.address.set_text(uri)
                 self.bookmark_button.set_image(
                     self.icon_image(
                         "bookmark-saved.svg"
@@ -976,6 +1641,8 @@ def main() -> int:
                     page.restore_scroll = False
                 if page and not page.private:
                     self.store.add_visit(view.get_uri() or "", view.get_title() or "")
+                if page and page.is_game:
+                    view.grab_focus()
                 self.status.set_text("Private browsing" if page and page.private else "Ready")
             self.refresh_navigation()
 
@@ -1039,8 +1706,8 @@ def main() -> int:
             view = self.current_view()
             if view:
                 page = self.page_for(view)
-                if page and page.is_home:
-                    self.open_in_current(HOME_URL)
+                if page and (page.is_home or page.is_game):
+                    self.load_page_uri(page, view, page.saved_uri)
                 else:
                     view.reload()
 
@@ -1054,6 +1721,7 @@ def main() -> int:
                     view.get_uri(), view.get_title() or view.get_uri()
                 )
                 self.status.set_text("Bookmark saved" if saved else "Bookmark removed")
+                self.rebuild_bookmark_bar()
                 self.on_uri_changed(view, None)
 
         def show_list(self, title: str, entries: list[tuple[str, str]]) -> None:
@@ -1100,25 +1768,9 @@ def main() -> int:
 
         def open_in_current(self, uri: str) -> None:
             view = self.current_view()
-            if view:
-                if uri == HOME_URL:
-                    page = self.page_for(view)
-                    if page:
-                        page.is_home = True
-                    view.load_html(
-                        homepage_html(
-                            Path(__file__).resolve().parent
-                            / "assets"
-                            / "pibreeze-logo.svg",
-                            self.store.bookmarks(),
-                        ),
-                        HOME_URL,
-                    )
-                else:
-                    page = self.page_for(view)
-                    if page:
-                        page.is_home = False
-                    view.load_uri(uri)
+            page = self.page_for(view) if view else None
+            if view and page:
+                self.load_page_uri(page, view, uri)
 
         def clear_history(self) -> None:
             self.store.clear_history()

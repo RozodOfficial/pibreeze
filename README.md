@@ -7,7 +7,8 @@ instead of bundling a second browser engine in a large application runtime.
 ## Features
 
 - Tabs, address/search bar, back, forward, reload, and a built-in search homepage
-- Bookmarks and a bounded, local browsing history
+- A collapsible bookmarks bar with nested folders, custom names, and icon-only
+  bookmarks, plus a bounded local browsing history
 - Background tabs pause after three minutes to reduce memory use; click a
   paused tab to reload it, or disable automatic pausing in the menu
 - Reopen the last 10 normal tabs with **Ctrl+Shift+T**; private tabs are never
@@ -19,6 +20,7 @@ instead of bundling a second browser engine in a large application runtime.
 - An automatic update check at startup, with confirmation before installing;
   manual checks are also available from **Browser menu → Check for updates**
 - Downloads to `~/Downloads`, in-page search, and per-tab zoom
+- An offline pixel-art arcade shooter at `pibreeze://game/`, with local high scores
 - Keyboard shortcuts: `Ctrl+L`, `Ctrl+T`, `Ctrl+W`, `Ctrl+R`, `Ctrl+D`,
   `Ctrl+H`, `Ctrl+J`, `Ctrl+F`, `Ctrl+plus/minus/0` for zoom, and
   `Ctrl+Shift+P` for a private tab, `Ctrl+Shift+T` to reopen a closed tab,
@@ -52,6 +54,18 @@ The home page uses a bundled PiBreeze SVG logo. You can replace
 icons can be replaced in `~/.local/share/pibreeze/assets/icons/`. If an image
 is missing, PiBreeze uses a text logo or the system's standard icons instead.
 These files can be edited or replaced later without changing the Python code.
+
+Click the bookmark toolbar button to slide the bookmarks bar open or closed.
+Use the left-side **Add bookmark** and **Create bookmark folder** buttons, or
+right-click the bar for the same actions. Folder menus support nested folders;
+right-click a bookmark or folder to edit, rename, or remove it. Bookmark editing
+lets you change its name and address, choose its folder, and hide its title so
+only the saved site icon appears.
+
+Open `pibreeze://game/` in the address bar or choose **Play Star Drifter** from
+the browser menu to play the built-in offline arcade game. Move with the arrow
+keys or WASD and fire with Space. The ten highest scores are saved locally;
+scores from private tabs are not saved.
 
 The built-in blocker cancels requests to a small list of known advertising and
 tracking hosts. Toggle it from **Browser menu → Block ads and trackers**. It

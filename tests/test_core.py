@@ -2,6 +2,7 @@ import base64
 import hashlib
 import os
 import stat
+import sqlite3
 import subprocess
 import tempfile
 import unittest
@@ -11,13 +12,16 @@ from unittest.mock import patch
 from pibreeze import (
     BACKGROUND_TAB_PAUSE_SECONDS,
     BrowserStore,
+    GAME_URL,
     HOME_URL,
+    MAX_HIGH_SCORES,
     MAX_RECENT_CLOSED_TABS,
     MAX_HISTORY,
     background_tab_should_pause,
     browser_storage_paths,
     create_website_data_manager,
     decode_update_response,
+    game_html,
     homepage_html,
     install_app_source,
     next_tab_index,
@@ -31,6 +35,7 @@ class AddressTests(unittest.TestCase):
     def test_searches_plain_words_and_empty_input(self):
         self.assertEqual(normalize_address(""), HOME_URL)
         self.assertEqual(normalize_address("pibreeze://home"), HOME_URL)
+        self.assertEqual(normalize_address("pibreeze://game"), GAME_URL)
         self.assertEqual(
             normalize_address("raspberry pi browser"),
             "https://duckduckgo.com/?q=raspberry+pi+browser",
@@ -63,6 +68,64 @@ class BrowserStoreTests(unittest.TestCase):
         self.assertFalse(self.store.toggle_bookmark("https://example.com", "Example"))
         self.assertEqual(self.store.bookmarks(), [])
 
+    def test_bookmarks_support_nested_folders_custom_names_and_icon_only(self):
+        work = self.store.add_bookmark_folder("Work")
+        projects = self.store.add_bookmark_folder("Projects", work)
+        bookmark = self.store.add_bookmark(
+            "https://example.com", "My project", projects, True, b"icon"
+        )
+
+        self.assertEqual(
+            self.store.bookmark_folders(),
+            [(None, "Bookmarks"), (work, "Work"), (projects, "Work / Projects")],
+        )
+        item = self.store.bookmark_items(projects)[0]
+        self.assertEqual(
+            (item[0], item[2], item[3], item[4], item[5], item[6]),
+            (bookmark, "bookmark", "My project", "https://example.com", 1, b"icon"),
+        )
+
+        self.store.update_bookmark(
+            bookmark, "Renamed project", "https://example.org", work, False
+        )
+        self.assertEqual(
+            self.store.bookmark_items(work)[1][3:6],
+            ("Renamed project", "https://example.org", 0),
+        )
+
+        self.store.delete_bookmark_item(work)
+        self.assertEqual(self.store.bookmarks(), [])
+
+    def test_legacy_bookmark_migration_does_not_restore_deleted_bookmarks(self):
+        path = Path(self.temp.name) / "legacy.db"
+        connection = sqlite3.connect(path)
+        connection.execute(
+            "CREATE TABLE bookmarks (url TEXT PRIMARY KEY, title TEXT NOT NULL)"
+        )
+        connection.execute(
+            "INSERT INTO bookmarks (url, title) VALUES (?, ?)",
+            ("https://example.com", "Example"),
+        )
+        connection.commit()
+        connection.close()
+
+        migrated = BrowserStore(path)
+        self.assertEqual(migrated.bookmarks(), [("https://example.com", "Example")])
+        self.assertFalse(
+            migrated.toggle_bookmark("https://example.com", "Example")
+        )
+        migrated.db.close()
+
+        reopened = BrowserStore(path)
+        try:
+            self.assertEqual(reopened.bookmarks(), [])
+            self.assertEqual(
+                reopened.db.execute("SELECT COUNT(*) FROM bookmarks").fetchone()[0],
+                1,
+            )
+        finally:
+            reopened.db.close()
+
     def test_history_skips_local_pages_and_stays_bounded(self):
         self.store.add_visit("file:///tmp/private.html", "Local")
         for index in range(MAX_HISTORY + 1):
@@ -79,6 +142,14 @@ class BrowserStoreTests(unittest.TestCase):
         self.assertEqual(self.store.get_setting("block_ads", "1"), "1")
         self.store.set_setting("block_ads", "0")
         self.assertEqual(self.store.get_setting("block_ads", "1"), "0")
+
+    def test_arcade_scores_keep_only_the_top_ten(self):
+        for score in range(MAX_HIGH_SCORES + 3):
+            self.store.add_high_score(score)
+
+        self.assertEqual(self.store.recent_high_scores(), list(range(12, 2, -1)))
+        with self.assertRaisesRegex(ValueError, "non-negative integers"):
+            self.store.add_high_score(-1)
 
 
 class BrowserStorageTests(unittest.TestCase):
@@ -139,6 +210,16 @@ class HomepageTests(unittest.TestCase):
         self.assertIn("data:image/svg+xml;base64,", page)
         self.assertIn("&lt;Example&gt;", page)
         self.assertIn("a=1&amp;b=2", page)
+
+
+class ArcadeGameTests(unittest.TestCase):
+    def test_game_is_self_contained_pixel_art_and_displays_saved_scores(self):
+        page = game_html([900, 500])
+
+        self.assertIn("image-rendering: pixelated", page)
+        self.assertIn("PRESS SPACE TO START", page)
+        self.assertIn("scores = [900, 500]", page)
+        self.assertNotIn("https://", page)
 
 
 class AdBlockTests(unittest.TestCase):
